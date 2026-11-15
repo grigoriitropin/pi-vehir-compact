@@ -1,0 +1,13 @@
+{
+  "name": "pi-vehir-compact",
+  "version": "0.0.1",
+  "description": "Custom compaction",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./extensions"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": "*"
+  }
+}
