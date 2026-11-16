@@ -8,9 +8,8 @@ import { openNoteWindow } from "./note-window.ts";
 // Its own label. It is not the note label on purpose: the request must not be mistaken for a note.
 const REQUEST_TYPE = "vehir-note-request";
 
-// Test instruction only. Real wording replaces this once the note tool works end to end.
-const TEST_INSTRUCTION = `Update the note below so that its counter is one higher than before.
-If there is no note yet, create one whose counter is 1.
+// Base truth only. Structure grows later.
+const TEST_INSTRUCTION = `Time to update the note.
 Store the whole updated note with note_update. Never store only the changed part.`;
 
 function requestText(note: string | null): string {
