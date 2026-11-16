@@ -4,6 +4,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { NOTE_TYPE } from "./previous-note.ts";
+import { closeNoteWindow } from "./note-window.ts";
 
 export function registerNoteUpdateTool(pi: ExtensionAPI): void {
   pi.registerTool({
@@ -14,10 +15,12 @@ export function registerNoteUpdateTool(pi: ExtensionAPI): void {
     parameters: Type.Object({
       text: Type.String({ description: "The whole note text." }),
     }),
-    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       // Stored as a session entry: saved right away, visible in the session file,
       // never part of the model context.
+      // Closing here ends the window opened by the update request.
       pi.appendEntry(NOTE_TYPE, { text: params.text });
+      closeNoteWindow(ctx);
       return {
         content: [{ type: "text", text: `Note stored (${params.text.length} characters).` }],
         details: { characters: params.text.length },

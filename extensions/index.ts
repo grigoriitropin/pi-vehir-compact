@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerCompactHook, shouldRecompactAfterNoteUpdate } from "./compact.ts";
+import { registerToolGuard } from "./note-window.ts";
 import { describeUsage } from "./measure.ts";
 import { registerNoteReadTool } from "./note-read-tool.ts";
 import { registerNoteUpdateTool } from "./note-update-tool.ts";
@@ -38,4 +39,5 @@ export default function (pi: ExtensionAPI) {
   registerNoteReadTool(pi);
   registerNoteUpdateTool(pi);
   registerCompactHook(pi);
+  registerToolGuard(pi);
 }
