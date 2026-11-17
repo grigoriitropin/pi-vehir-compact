@@ -1,18 +1,40 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { compactionSummary } from "./compact.ts";
 import { piCompactTurnEnd, registerPiCompactHook, resetPiCompactPath } from "./pi-compact-path.ts";
 import { vehirCompactTurnEnd, resetVehirCompactPath } from "./vehir-compact-path.ts";
-import { isNoteWindowOpen, registerToolGuard } from "./note-window.ts";
+import { isBoardWindowOpen, registerToolGuard } from "./board-window.ts";
 import { registerTrustSection } from "./trust-section.ts";
 import { describeUsage } from "./measure.ts";
-import { registerNoteReadTool } from "./note-read-tool.ts";
-import { registerNoteUpdateTool } from "./note-update-tool.ts";
-import { previousNote } from "./previous-note.ts";
-import { requestNoteUpdate } from "./note-request.ts";
+import { registerBoardReadTool } from "./board-read-tool.ts";
+import { registerBoardUpdateTool } from "./board-update-tool.ts";
+import { readBoard } from "./board-storage.ts";
+import { requestBoardUpdate } from "./board-update-request.ts";
+import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
+import { renderBoard } from "./board-render.ts";
+import { showBoard } from "./board-view.ts";
 import { shouldTriggerNow } from "./trigger.ts";
 import { describeVehirCompactConfigError, loadVehirCompactConfig } from "./vehir-compact-config.ts";
 
 export default function (pi: ExtensionAPI) {
   const statusConfigErrors = new Map<string, string>();
+
+  // Send our compaction instructions directly, without pi's summary wrapper.
+  pi.on("context", (event) => ({
+    messages: event.messages.map((message) => {
+      if (
+        message.role !== "compactionSummary" ||
+        message.summary !== compactionSummary()
+      ) {
+        return message;
+      }
+
+      return {
+        role: "user",
+        content: [{ type: "text", text: message.summary }],
+        timestamp: message.timestamp,
+      };
+    }),
+  }));
 
   function updateStatus(ctx: ExtensionContext): void {
     const result = loadVehirCompactConfig(ctx.cwd);
@@ -27,7 +49,7 @@ export default function (pi: ExtensionAPI) {
     }
     statusConfigErrors.delete(sessionId);
     const { noteThresholds, compactThreshold } = result.config;
-    ctx.ui.setStatus("vehir", `${describeUsage(ctx)} · note: ${noteThresholds.join(", ")}% · compact: ${compactThreshold}%`);
+    ctx.ui.setStatus("vehir", `${describeUsage(ctx)} · board: ${noteThresholds.join(", ")}% · compact: ${compactThreshold}%`);
   }
 
   pi.on("session_start", (_event, ctx) => updateStatus(ctx));
@@ -47,7 +69,7 @@ export default function (pi: ExtensionAPI) {
     if (event.outcome !== "completed" || event.message.stopReason === "length") {
       return vehirCompactTurnEnd(pi, event, ctx);
     }
-    if (isNoteWindowOpen(ctx)) return;
+    if (isBoardWindowOpen(ctx)) return;
 
     const vehirCompaction = vehirCompactTurnEnd(pi, event, ctx);
     if (vehirCompaction) {
@@ -55,26 +77,45 @@ export default function (pi: ExtensionAPI) {
       resetVehirCompactPath(ctx);
       return vehirCompaction;
     }
-    if (isNoteWindowOpen(ctx)) return;
+    if (isBoardWindowOpen(ctx)) return;
 
     const trigger = shouldTriggerNow(ctx);
     if (trigger) {
       ctx.ui.notify(`vehir trigger at ${trigger.point}%`, "info");
-      requestNoteUpdate(pi, ctx);
+      const request = requestBoardUpdate(pi, ctx);
+      if (!request.ok) return; // requestBoardUpdate has reported the exact error
     }
   });
 
-  // Manual check: /vehir-compact prints the current numbers and the note it finds.
+  // Manual check: /vehir-compact opens the board with usage and payload statistics.
   pi.registerCommand("vehir-compact", {
     description: "vehir-compact",
     handler: async (_args, ctx) => {
-      const note = previousNote(ctx);
-      ctx.ui.notify(`${describeUsage(ctx)} - note: ${note === null ? "none" : `${note.length} chars`}`, "info");
+      try {
+        const current = readBoard(ctx);
+        if (!current.ok) {
+          ctx.ui.notify(current.error, "error");
+          return;
+        }
+        const counts = Object.values(current.board.cards).map(countCardCharacters);
+        const populated = counts.filter((count) => count > 0).length;
+        const overflow = counts.filter((count) => count > CARD_CHARACTER_ALLOWANCE).length;
+        const characters = counts.reduce((total, count) => total + count, 0);
+        const rendered = renderBoard(current.board);
+        if (!rendered.ok) {
+          ctx.ui.notify(rendered.error, "error");
+          return;
+        }
+        await showBoard(ctx, rendered.text,
+          `${describeUsage(ctx)} - board: ${populated}/${counts.length} cards, ${characters} chars, ${overflow} overflow`);
+      } catch (error) {
+        ctx.ui.notify(`Board viewer failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+      }
     },
   });
 
-  registerNoteReadTool(pi);
-  registerNoteUpdateTool(pi);
+  registerBoardReadTool(pi);
+  registerBoardUpdateTool(pi);
   registerPiCompactHook(pi);
   registerToolGuard(pi);
   registerTrustSection(pi);

@@ -1,0 +1,156 @@
+// Relationship operations and invalidation on a detached board, without storage.
+
+import { createHash } from "node:crypto";
+import { BOARD_CARD_IDS, type Board, type BoardCard, type CardId, type CardLink } from "./board.ts";
+import { validateBoard } from "./board-validation.ts";
+
+export type BoardLinkChange =
+  | { operation: "add_link"; cardId: CardId; targetId: CardId; description: string }
+  | { operation: "patch_link"; cardId: CardId; linkIndex: number; oldText: string; newText: string }
+  | { operation: "remove_link" | "relink"; cardId: CardId; linkIndex: number };
+
+export type BoardLinkChangeResult =
+  | { ok: true; board: Board; changedCardIds: CardId[] }
+  | { ok: false; error: string };
+
+// Hash authored content, not automatic metadata. Saved target hashes are read
+// below to detect changes; outdated flags propagate them without recursive hashes.
+export function hashCardContent(card: BoardCard): string {
+  let fields: unknown[];
+  switch (card.column) {
+    case "A": fields = [card.intention, card.why, card.completionCondition]; break;
+    case "B": fields = [card.finding, card.status, card.evidence]; break;
+    case "C": fields = [card.action, card.result]; break;
+  }
+  const content = [card.id, card.column, fields, card.sources,
+    card.links.map((link) => [link.targetId, link.description])];
+  return createHash("sha256").update(JSON.stringify(content)).digest("hex");
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Mutates only a detached transaction candidate. No intermediate board validation:
+// a later operation may fill required fields or clear an earlier relationship.
+export function applyBoardLinkChange(
+  candidate: Board,
+  change: unknown,
+  path: string,
+  acknowledged: Set<CardLink>,
+): { ok: true; cardId: CardId } | { ok: false; error: string } {
+  const invalid = (error: string): { ok: false; error: string } => ({ ok: false, error });
+  if (!isObject(change)) return invalid(`${path}: must be an object`);
+  let fields: string[];
+  switch (change.operation) {
+    case "add_link": fields = ["operation", "cardId", "targetId", "description"]; break;
+    case "patch_link": fields = ["operation", "cardId", "linkIndex", "oldText", "newText"]; break;
+    case "remove_link": case "relink": fields = ["operation", "cardId", "linkIndex"]; break;
+    default: return invalid(`${path}.operation: must be add_link, patch_link, remove_link, or relink`);
+  }
+  for (const field of fields) {
+    if (!Object.hasOwn(change, field)) return invalid(`${path}.${field}: required field is missing`);
+  }
+  for (const field of Object.keys(change)) {
+    if (!fields.includes(field)) return invalid(`${path}.${field}: unknown field`);
+  }
+  if (typeof change.cardId !== "string" || !Object.hasOwn(candidate.cards, change.cardId)) {
+    return invalid(`${path}.cardId: must reference an existing board card ID`);
+  }
+  const id = change.cardId as CardId;
+  const links = candidate.cards[id].links;
+  if (change.operation === "add_link") {
+    if (typeof change.targetId !== "string" || !Object.hasOwn(candidate.cards, change.targetId)) {
+      return invalid(`${path}.${id}.targetId: must reference an existing board card ID`);
+    }
+    if (typeof change.description !== "string" || !change.description.trim()) {
+      return invalid(`${path}.${id}.description: must be a non-empty string`);
+    }
+    const link: CardLink = {
+      targetId: change.targetId as CardId, description: change.description,
+      targetHash: "", outdated: false,
+    };
+    links.push(link);
+    acknowledged.add(link);
+  } else {
+    if (typeof change.linkIndex !== "number" || !Number.isInteger(change.linkIndex)
+      || change.linkIndex < 0 || change.linkIndex >= links.length) {
+      return invalid(`${path}.${id}.linkIndex: must select an existing relationship`);
+    }
+    const link = links[change.linkIndex];
+    if (change.operation === "remove_link") {
+      links.splice(change.linkIndex, 1);
+      acknowledged.delete(link);
+    } else if (change.operation === "relink") {
+      acknowledged.add(link);
+    } else {
+      if (typeof change.oldText !== "string" || change.oldText === "" || typeof change.newText !== "string") {
+        return invalid(`${path}.${id}.description: oldText must be non-empty and newText must be a string`);
+      }
+      const start = link.description.indexOf(change.oldText);
+      if (start === -1) return invalid(`${path}.${id}.description: oldText does not match`);
+      if (link.description.indexOf(change.oldText, start + 1) !== -1) {
+        return invalid(`${path}.${id}.description: oldText matches more than once`);
+      }
+      link.description = link.description.slice(0, start) + change.newText
+        + link.description.slice(start + change.oldText.length);
+    }
+  }
+  return { ok: true, cardId: id };
+}
+
+// Capture final target hashes and propagate invalidation once per relationship.
+// The previous board supplies the hash baseline even when a card was cleared.
+export function finalizeBoardLinks(
+  previous: Board,
+  candidate: Board,
+  acknowledged: Set<CardLink>,
+): BoardLinkChangeResult {
+  const invalid = (error: string): BoardLinkChangeResult => ({ ok: false, error });
+  const changed = new Set<CardId>();
+  const contentChanged = new Set<CardId>();
+  for (const id of BOARD_CARD_IDS) {
+    const hash = hashCardContent(candidate.cards[id]);
+    if (hash !== previous.cards[id].contentHash) contentChanged.add(id);
+    candidate.cards[id].contentHash = hash;
+  }
+  for (const id of BOARD_CARD_IDS) {
+    for (const link of candidate.cards[id].links) {
+      if (acknowledged.has(link)) {
+        link.targetHash = candidate.cards[link.targetId].contentHash!;
+        link.outdated = false;
+      }
+    }
+  }
+
+  const queue: CardId[] = [];
+  const visited = new Set<CardLink>();
+  function invalidate(id: CardId, link: CardLink): void {
+    if (visited.has(link) || acknowledged.has(link)) return;
+    visited.add(link);
+    if (!link.outdated) changed.add(id);
+    link.outdated = true;
+    queue.push(id);
+  }
+  for (const id of BOARD_CARD_IDS) {
+    for (const link of candidate.cards[id].links) {
+      if (link.targetHash !== candidate.cards[link.targetId].contentHash
+        && (!link.outdated || contentChanged.has(link.targetId))) {
+        invalidate(id, link);
+      }
+    }
+  }
+  // Only new invalidation events propagate. Already stale links stay stale,
+  // but do not undo an explicit acknowledgement again on the next no-op batch.
+  for (let i = 0; i < queue.length; i++) {
+    for (const id of BOARD_CARD_IDS) {
+      for (const link of candidate.cards[id].links) {
+        if (link.targetId === queue[i]) invalidate(id, link);
+      }
+    }
+  }
+
+  const result = validateBoard(candidate);
+  if (!result.ok) return invalid(result.error);
+  return { ok: true, board: result.board, changedCardIds: [...changed] };
+}

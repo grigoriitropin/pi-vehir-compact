@@ -1,15 +1,16 @@
-// Vehir-triggered compaction: request the usual note update, then replace
+// Vehir-triggered compaction: request the usual board update, then replace
 // context at turn_end without aborting the run or calling a summarizer.
 
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, TurnEndEventResult } from "@earendil-works/pi-coding-agent";
 import { compactionSummary } from "./compact.ts";
-import { requestNoteUpdate } from "./note-request.ts";
-import { closeNoteWindow } from "./note-window.ts";
-import { NOTE_TYPE } from "./previous-note.ts";
+import { requestBoardUpdate } from "./board-update-request.ts";
+import { closeBoardWindow } from "./board-window.ts";
+import { BOARD_TYPE } from "./board-storage.ts";
+import { validateBoard } from "./board-validation.ts";
 import { shouldCompactNow } from "./trigger.ts";
 
-// The entry preceding our request, not the previous note's text.
-// Saving identical text again still counts as a fresh note.
+// The entry preceding our request, not the previous board's content.
+// Saving identical content again still counts as a fresh board.
 const pending = new Map<string, string | null>();
 
 export function resetVehirCompactPath(ctx: ExtensionContext): void {
@@ -26,7 +27,7 @@ export function vehirCompactTurnEnd(
 
   if (event.outcome !== "completed" || event.message.stopReason === "length") {
     if (pending.delete(sessionId)) {
-      closeNoteWindow(ctx);
+      closeBoardWindow(ctx);
       const reason = event.message.stopReason === "length" ? "response truncated (length)" : `turn ${event.outcome}`;
       ctx.ui.notify(`vehir compact cancelled: ${reason}`, "error");
     }
@@ -37,7 +38,12 @@ export function vehirCompactTurnEnd(
     const trigger = shouldCompactNow(ctx);
     if (!trigger) return;
     pending.set(sessionId, branch.at(-1)?.id ?? null);
-    requestNoteUpdate(pi, ctx);
+    const request = requestBoardUpdate(pi, ctx);
+    if (!request.ok) {
+      // The request function has already reported the exact failure to the UI.
+      pending.delete(sessionId);
+      closeBoardWindow(ctx);
+    }
     return;
   }
 
@@ -45,19 +51,19 @@ export function vehirCompactTurnEnd(
   const afterIndex = afterId === null ? -1 : branch.findIndex((entry) => entry.id === afterId);
   if (afterId !== null && afterIndex === -1) {
     pending.delete(sessionId);
-    closeNoteWindow(ctx);
-    ctx.ui.notify("vehir compact cancelled: note request is no longer on the current branch", "error");
+    closeBoardWindow(ctx);
+    ctx.ui.notify("vehir compact cancelled: board request is no longer on the current branch", "error");
     return;
   }
 
   for (let i = branch.length - 1; i > afterIndex; i--) {
     const entry = branch[i];
-    if (entry.type !== "custom" || entry.customType !== NOTE_TYPE) continue;
-    const text = (entry.data as { text?: unknown } | undefined)?.text;
-    if (typeof text !== "string" || !text.trim()) {
+    if (entry.type !== "custom" || entry.customType !== BOARD_TYPE) continue;
+    const validation = validateBoard(entry.data);
+    if (!validation.ok) {
       pending.delete(sessionId);
-      closeNoteWindow(ctx);
-      ctx.ui.notify("vehir compact cancelled: fresh note text is missing or empty", "error");
+      closeBoardWindow(ctx);
+      ctx.ui.notify(`vehir compact cancelled: invalid fresh board entry ${entry.id}: ${validation.error}`, "error");
       return;
     }
 
