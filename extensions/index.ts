@@ -76,7 +76,21 @@ export default function (pi: ExtensionAPI) {
       }
       return result;
     }
-    if (isBoardWindowOpen(ctx)) return;
+    if (isBoardWindowOpen(ctx)) {
+      if (event.message.content.some((part) => part.type === "toolCall")) return;
+      return {
+        entries: [
+          ...event.entries,
+          {
+            type: "custom_message" as const,
+            customType: "vehir-board-request",
+            content: "Board update is not finished. Save the required changes with board_update, then call board_finish.",
+            display: true,
+          },
+        ],
+        continue: true,
+      };
+    }
 
     const vehirCompaction = vehirCompactTurnEnd(pi, event, ctx);
     if (vehirCompaction) {
