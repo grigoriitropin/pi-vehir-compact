@@ -1,25 +1,34 @@
-// Trigger rule: two fixed points (30% and 60%). Each point fires once per window cycle.
-// The two points are handled by the same loop, with no per-point special cases.
+// Trigger rules from vehirCompact config: arbitrary note points plus one compact point.
+// Each point fires once per window cycle.
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { HIGH_PERCENT, LOW_PERCENT, readUsage } from "./measure.ts";
+import { readUsage } from "./measure.ts";
+import { loadVehirCompactConfig } from "./vehir-compact-config.ts";
 
-const THRESHOLDS = [LOW_PERCENT, HIGH_PERCENT];
+// Which note thresholds already fired in the current cycle, per session.
+const firedNotes = new Map<string, Set<number>>();
 
-// Which thresholds already fired in the current cycle, per session.
-const fired = new Map<string, Set<number>>();
+// Sessions where the compact threshold already fired in the current cycle.
+const firedCompact = new Set<string>();
 
-// Returns null when there is no trigger this turn, otherwise the fired point.
+function configFor(ctx: ExtensionContext) {
+  const result = loadVehirCompactConfig(ctx.cwd);
+  return result.ok ? result.config : null;
+}
+
+// Returns null when there is no note trigger this turn, otherwise the fired point.
 export function shouldTriggerNow(ctx: ExtensionContext): { point: number } | null {
+  const config = configFor(ctx);
+  if (!config) return null; // index.ts reports config errors
   const usage = readUsage(ctx);
   if (!usage) return null; // no numbers this turn: do nothing
 
   const key = ctx.sessionManager.getSessionId();
-  const done = fired.get(key) ?? new Set<number>();
-  fired.set(key, done);
+  const done = firedNotes.get(key) ?? new Set<number>();
+  firedNotes.set(key, done);
 
   const reached: number[] = [];
-  for (const threshold of THRESHOLDS) {
+  for (const threshold of config.noteThresholds) {
     if (usage.percent < threshold) {
       done.delete(threshold); // percent dropped under the point: point is free again
       continue;
@@ -35,4 +44,21 @@ export function shouldTriggerNow(ctx: ExtensionContext): { point: number } | nul
     done.add(threshold); // every reached point is marked done, but only one trigger
   }
   return { point: reached[reached.length - 1] };
+}
+
+// Returns null when there is no compact trigger this turn, otherwise the fired point.
+export function shouldCompactNow(ctx: ExtensionContext): { point: number } | null {
+  const config = configFor(ctx);
+  if (!config) return null; // index.ts reports config errors
+  const usage = readUsage(ctx);
+  if (!usage) return null; // no numbers this turn: do nothing
+
+  const key = ctx.sessionManager.getSessionId();
+  if (usage.percent < config.compactThreshold) {
+    firedCompact.delete(key); // percent dropped under the point: point is free again
+    return null;
+  }
+  if (firedCompact.has(key)) return null;
+  firedCompact.add(key);
+  return { point: config.compactThreshold };
 }

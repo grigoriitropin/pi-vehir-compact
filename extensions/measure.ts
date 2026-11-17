@@ -3,11 +3,6 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-// The two fixed thresholds: 30% and 60% of the context window.
-// TEMP TEST VALUES - restore to 30 and 60 after the test.
-export const LOW_PERCENT = 1;
-export const HIGH_PERCENT = 2;
-
 // The three numbers we need from pi.
 export type Usage = {
   tokens: number; // context size in tokens
@@ -28,15 +23,10 @@ export function readUsage(ctx: ExtensionContext): Usage | null {
   };
 }
 
-// Display line, for example: context: 34.2% (68 400 / 200 000) - crossed 30%
+// Display line, for example: context: 34.2% (68 400 / 200 000)
 export function describeUsage(ctx: ExtensionContext): string {
   const usage = readUsage(ctx);
   if (!usage) return "context: unknown (waiting for a model answer)";
 
-  const marks: string[] = [];
-  if (usage.percent >= LOW_PERCENT) marks.push(`crossed ${LOW_PERCENT}%`);
-  if (usage.percent >= HIGH_PERCENT) marks.push(`crossed ${HIGH_PERCENT}%`);
-  const suffix = marks.length > 0 ? ` — ${marks.join(", ")}` : "";
-
-  return `context: ${usage.percent.toFixed(1)}% (${usage.tokens.toLocaleString("en-US")} / ${usage.window.toLocaleString("en-US")})${suffix}`;
+  return `context: ${usage.percent.toFixed(1)}% (${usage.tokens.toLocaleString("en-US")} / ${usage.window.toLocaleString("en-US")})`;
 }

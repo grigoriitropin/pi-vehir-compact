@@ -12,7 +12,7 @@ function sessionIdOf(ctx: ExtensionContext): string {
 }
 
 // Open the window when the update request is sent.
-// One place for both paths: 30/60 triggers and the compact hook.
+// Shared by note thresholds and both compaction paths.
 export function openNoteWindow(ctx: ExtensionContext): void {
   openWindows.add(sessionIdOf(ctx));
 }
