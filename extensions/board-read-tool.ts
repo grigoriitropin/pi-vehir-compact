@@ -3,29 +3,38 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { BOARD_CARD_IDS } from "./board.ts";
 import { readBoard } from "./board-storage.ts";
 import { renderBoard } from "./board-render.ts";
 
-const parameters = Type.Object({}, { additionalProperties: false });
+const parameters = Type.Object({
+  cardId: Type.Optional(Type.Union(BOARD_CARD_IDS.map((id) => Type.Literal(id)), {
+    description: "Read only this card. Omit to read the complete board.",
+  })),
+}, { additionalProperties: false });
 type BoardReadDetails = { entryId?: string | null; error?: string };
 
 export function registerBoardReadTool(pi: ExtensionAPI): void {
   pi.registerTool<typeof parameters, BoardReadDetails>({
     name: "board_read",
     label: "Read board",
-    description: "Read the current branch's complete memory board: 30 cards in three fixed trees, with sources, relationships, timestamps, payload counts, and overflow or outdated-link markers. Returns an empty board if none has been stored on this branch.",
-    promptSnippet: "Read the current memory board with board_read before preparing exact card diffs.",
+    description: "Read the current branch's memory board, or one card selected by cardId, with sources, relationships, timestamps, payload counts, and overflow or outdated-link markers. Omit cardId for all 30 cards in three fixed trees. Returns empty cards if no board has been stored on this branch.",
+    promptSnippet: "Read the current memory board with board_read before preparing exact card diffs. Omit cardId for the complete board, or supply cardId to read one card.",
     parameters,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       try {
         if (signal?.aborted) throw new Error("board_read cancelled");
         if (params === null || typeof params !== "object" || Array.isArray(params)
-          || Object.keys(params).length !== 0) {
-          throw new Error("board_read: expected an empty object");
+          || Object.keys(params).some((key) => key !== "cardId")) {
+          throw new Error("board_read: expected an object containing only optional cardId");
+        }
+        if (Object.hasOwn(params, "cardId")
+          && (params.cardId === undefined || !BOARD_CARD_IDS.includes(params.cardId))) {
+          throw new Error("board_read.cardId: must reference an existing board card ID");
         }
         const current = readBoard(ctx);
         if (!current.ok) throw new Error(current.error);
-        const rendered = renderBoard(current.board);
+        const rendered = renderBoard(current.board, params.cardId);
         if (!rendered.ok) throw new Error(rendered.error);
         if (signal?.aborted) throw new Error("board_read cancelled");
         return {

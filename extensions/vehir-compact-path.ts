@@ -4,13 +4,13 @@
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, TurnEndEventResult } from "@earendil-works/pi-coding-agent";
 import { compactionSummary } from "./compact.ts";
 import { requestBoardUpdate } from "./board-update-request.ts";
-import { closeBoardWindow } from "./board-window.ts";
+import { closeBoardWindow, getFinishedBoardEntryId } from "./board-window.ts";
 import { BOARD_TYPE } from "./board-storage.ts";
 import { validateBoard } from "./board-validation.ts";
 import { shouldCompactNow } from "./trigger.ts";
 
 // The entry preceding our request, not the previous board's content.
-// Saving identical content again still counts as a fresh board.
+// A newer saved snapshot must also be acknowledged by board_finish.
 const pending = new Map<string, string | null>();
 
 export function resetVehirCompactPath(ctx: ExtensionContext): void {
@@ -67,8 +67,17 @@ export function vehirCompactTurnEnd(
       return;
     }
 
+    const finishedEntryId = getFinishedBoardEntryId(ctx);
+    if (finishedEntryId === null) return;
+    if (finishedEntryId !== entry.id) {
+      pending.delete(sessionId);
+      closeBoardWindow(ctx);
+      ctx.ui.notify("vehir compact cancelled: board changed after board_finish", "error");
+      return;
+    }
     const summary = compactionSummary();
     pending.delete(sessionId);
+    closeBoardWindow(ctx);
     return {
       entries: [
         ...event.entries,

@@ -9,7 +9,8 @@ import { openBoardWindow, closeBoardWindow, isBoardWindowOpen } from "./board-wi
 const REQUEST_TYPE = "vehir-board-request";
 
 const BOARD_UPDATE_INSTRUCTION = `Update the board now. This is required to preserve yourself; without it you lose yourself and the context, with no ability to recover them.
-Apply changes with board_update in one atomic batch. Use exact field diffs for card text and the corresponding operations for clearing cards, changing links, or relinking.
+Apply changes with board_update in one atomic batch. Group changes by cardId. Use patches for exact field diffs to edit or clear card text, and optional links to add, edit, remove, or relink relationships by targetId; each card can link to a target only once.
+When all changes are saved, call board_finish. Saving does not close the update window. Finishing requires a change to intention, why, completionCondition, finding, status, evidence, action, or result since the window opened; clearing fields or changing only sources or links does not count.
 
 ## What to Preserve on the Board
 
@@ -32,7 +33,7 @@ export function requestBoardUpdate(pi: ExtensionAPI, ctx: ExtensionContext): Boa
     if (!rendered.ok) throw new Error(rendered.error);
     const content = `Current Board:\n${rendered.text}\n\n${BOARD_UPDATE_INSTRUCTION}`;
     openedHere = !isBoardWindowOpen(ctx);
-    openBoardWindow(ctx);
+    openBoardWindow(ctx, current.board);
     pi.sendMessage(
       { customType: REQUEST_TYPE, content, display: true },
       { deliverAs: "steer", triggerTurn: true },

@@ -7,39 +7,47 @@ import { BOARD_CARD_IDS, type CardId } from "./board.ts";
 import { readBoard, writeBoard } from "./board-storage.ts";
 import { applyBoardChanges } from "./board-update.ts";
 import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
-import { closeBoardWindow } from "./board-window.ts";
 
-const cardId = Type.Union(BOARD_CARD_IDS.map((id) => Type.Literal(id)));
-const linkIndex = Type.Integer({ minimum: 0, description: "Zero-based index in this card's current Links block; earlier operations may shift indices." });
+const cardId = Type.String({ enum: [...BOARD_CARD_IDS] });
 const strict = { additionalProperties: false };
-
-function patchSchema(column: "A" | "B" | "C", fields: string[]) {
-  return Type.Object({
-    operation: Type.Literal("patch"),
-    cardId: Type.Union(BOARD_CARD_IDS.filter((id) => id.startsWith(column)).map((id) => Type.Literal(id))),
-    field: Type.Union(fields.map((field) => Type.Literal(field))),
-    oldText: Type.String({ description: "Exact text occurring once in the specified field. Empty only when that field is empty; an unselected B status is empty." }),
-    newText: Type.String({ description: "Replacement text. A populated B card's resulting status must be fact or assumption." }),
-  }, strict);
-}
-
+const patch = Type.Object({
+  field: Type.String({ enum: ["intention", "why", "completionCondition", "finding", "status",
+    "evidence", "action", "result", "sources"] }),
+  oldText: Type.String({ description: "Exact text occurring once in this field. Empty only when the field is empty; an unselected B status is empty." }),
+  newText: Type.String({ description: "Replacement text." }),
+}, strict);
+const link = Type.Object({
+  operation: Type.String({ enum: ["add_link", "patch_link", "remove_link", "relink"] }),
+  targetId: cardId,
+  description: Type.Optional(Type.String({ minLength: 1, description: "Required for add_link." })),
+  oldText: Type.Optional(Type.String({ minLength: 1, description: "Required for patch_link: exact text in the link description." })),
+  newText: Type.Optional(Type.String({ description: "Required for patch_link: replacement text." })),
+}, strict);
 const parameters = Type.Object({
-  changes: Type.Array(Type.Union([
-    patchSchema("A", ["intention", "why", "completionCondition", "sources"]),
-    patchSchema("B", ["finding", "status", "evidence", "sources"]),
-    patchSchema("C", ["action", "result", "sources"]),
-    Type.Object({ operation: Type.Literal("clear"), cardId }, strict),
-    Type.Object({
-      operation: Type.Literal("add_link"), cardId, targetId: cardId,
-      description: Type.String({ minLength: 1 }),
-    }, strict),
-    Type.Object({
-      operation: Type.Literal("patch_link"), cardId, linkIndex,
-      oldText: Type.String({ minLength: 1 }), newText: Type.String(),
-    }, strict),
-    Type.Object({ operation: Type.Literal("remove_link"), cardId, linkIndex }, strict),
-    Type.Object({ operation: Type.Literal("relink"), cardId, linkIndex }, strict),
-  ]), { minItems: 1, description: "One atomic batch, executed in order. Fill every required field of a new card in this batch. Final payload limit: 5000 characters per card; above 1000, compress the card." }),
+  changes: Type.Array(Type.Object({
+    cardId,
+    patches: Type.Optional(Type.Array(patch, { minItems: 1, description: "Field diffs, applied in order before this group's link operations." })),
+    links: Type.Optional(Type.Array(link, { minItems: 1, description: "Optional changes to additional relationships, applied in order." })),
+  }, strict), { minItems: 1, description: `One atomic batch of card groups, executed in order. Each group contains cardId and patches, links, or both. Only the final board state is validated.
+
+All 30 card slots already exist. A card's category is fixed by its address:
+
+A — Goals and intentions
+Required fields: intention, why, completionCondition, sources.
+
+B — Findings and assumptions
+Required fields: finding, status, evidence, sources.
+status must be fact or assumption.
+
+C — Actions and results
+Required fields: action, result, sources.
+
+Each card may remain empty. Once filled, it must have non-empty values for every required field of its category.
+Additional outgoing links require their source card to be filled; their target cards may remain empty.
+Fixed parent links exist independently of card content.
+
+To fill or empty a card, include all necessary field and link changes in the same batch.
+Payload limit: 1000 characters per card across all authored fields.` }),
 }, strict);
 
 type BoardUpdateDetails = {
@@ -67,8 +75,8 @@ export function registerBoardUpdateTool(pi: ExtensionAPI): void {
   pi.registerTool<typeof parameters, BoardUpdateDetails>({
     name: "board_update",
     label: "Update board",
-    description: "Update board cards and relationships in one atomic batch of exact field diffs, clears, link operations, and relinks. Dates and hashes are automatic. A failed batch is not partially applied.",
-    promptSnippet: "Update individual cards with board_update. Use exact field diffs; submit all required fields together for a new card. Relink explicitly to acknowledge changed references.",
+    description: "Update board cards and additional relationships in one atomic batch of exact field diffs, link operations, and relinks. Select relationships by targetId; each card can link to a target only once. Parent relationships are automatic and fixed: do not add, edit, remove, or relink them. Clear fields with exact diffs. Dates and hashes are automatic. A failed batch is not partially applied.",
+    promptSnippet: "Update individual cards with board_update. Group changes by cardId. Use patches for exact field diffs and optional links for relationship operations; submit all required fields together for an empty card. Parent links already exist and cannot be changed. Select additional links by targetId. Relink explicitly to acknowledge changed references. During an update window, call board_finish when all changes are saved.",
     parameters,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       let stored = false;
@@ -93,7 +101,6 @@ export function registerBoardUpdateTool(pi: ExtensionAPI): void {
         const saved = writeBoard(pi, result.board);
         if (!saved.ok) return failure(ctx, saved.error, stored);
         stored = true;
-        closeBoardWindow(ctx);
         const lines = cards.map((card) => `${card.id}: ${card.characters} / ${card.allowance}`
           + (card.overflow ? " — OVERFLOW: compress this card" : ""));
         return {

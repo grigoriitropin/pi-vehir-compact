@@ -2,11 +2,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { compactionSummary } from "./compact.ts";
 import { piCompactTurnEnd, registerPiCompactHook, resetPiCompactPath } from "./pi-compact-path.ts";
 import { vehirCompactTurnEnd, resetVehirCompactPath } from "./vehir-compact-path.ts";
-import { isBoardWindowOpen, registerToolGuard } from "./board-window.ts";
+import { closeBoardWindow, isBoardWindowOpen, registerToolGuard } from "./board-window.ts";
 import { registerTrustSection } from "./trust-section.ts";
 import { describeUsage } from "./measure.ts";
 import { registerBoardReadTool } from "./board-read-tool.ts";
 import { registerBoardUpdateTool } from "./board-update-tool.ts";
+import { registerBoardFinishTool } from "./board-finish-tool.ts";
 import { readBoard } from "./board-storage.ts";
 import { requestBoardUpdate } from "./board-update-request.ts";
 import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
@@ -67,7 +68,13 @@ export default function (pi: ExtensionAPI) {
 
     // Let both paths handle interrupted turns, without starting new requests.
     if (event.outcome !== "completed" || event.message.stopReason === "length") {
-      return vehirCompactTurnEnd(pi, event, ctx);
+      const result = vehirCompactTurnEnd(pi, event, ctx);
+      if (isBoardWindowOpen(ctx)) {
+        closeBoardWindow(ctx);
+        const reason = event.message.stopReason === "length" ? "response truncated (length)" : `turn ${event.outcome}`;
+        ctx.ui.notify(`Board update cancelled: ${reason}`, "error");
+      }
+      return result;
     }
     if (isBoardWindowOpen(ctx)) return;
 
@@ -116,6 +123,7 @@ export default function (pi: ExtensionAPI) {
 
   registerBoardReadTool(pi);
   registerBoardUpdateTool(pi);
+  registerBoardFinishTool(pi);
   registerPiCompactHook(pi);
   registerToolGuard(pi);
   registerTrustSection(pi);

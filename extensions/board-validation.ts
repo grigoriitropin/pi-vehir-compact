@@ -1,6 +1,6 @@
 // Validate a complete candidate board without changing it or writing to storage.
 
-import { BOARD_CARD_IDS, type Board, type BoardCard } from "./board.ts";
+import { BOARD_CARD_IDS, BOARD_PARENTS, type Board, type BoardCard } from "./board.ts";
 
 export const CARD_CHARACTER_ALLOWANCE = 1000;
 export const CARD_CHARACTER_LIMIT = 5000;
@@ -19,14 +19,28 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function fieldError(value: Record<string, unknown>, fields: readonly string[], path: string): string | null {
+function fieldErrors(value: Record<string, unknown>, fields: readonly string[], path: string): string[] {
+  const errors: string[] = [];
   for (const field of fields) {
-    if (!Object.hasOwn(value, field)) return `${path}.${field}: required field is missing`;
+    if (!Object.hasOwn(value, field)) errors.push(`${path}.${field}: required field is missing`);
   }
   for (const field of Object.keys(value)) {
-    if (!fields.includes(field)) return `${path}.${field}: unknown field`;
+    if (!fields.includes(field)) errors.push(`${path}.${field}: unknown field`);
   }
-  return null;
+  return errors;
+}
+
+// Unknown means malformed text: report structural errors instead of inferring
+// that missing or invalid fields are empty.
+function hasEmptyText(value: unknown, column: BoardCard["column"]): boolean | undefined {
+  if (!isObject(value)) return undefined;
+  const fields = TEXT_FIELDS[column];
+  if (!fields.every((field) => typeof value[field] === "string")) return undefined;
+  if (column === "B" && value.status !== null && value.status !== "fact" && value.status !== "assumption") {
+    return undefined;
+  }
+  return fields.every((field) => !(value[field] as string).trim())
+    && (column !== "B" || value.status === null);
 }
 
 // Count Unicode code points, including whitespace and digits in authored text.
@@ -43,83 +57,110 @@ export function countCardCharacters(card: BoardCard): number {
 }
 
 export function validateBoard(value: unknown): BoardValidationResult {
-  const invalid = (error: string): BoardValidationResult => ({ ok: false, error });
-  if (!isObject(value)) return invalid("board: must be an object");
-  let error = fieldError(value, ["version", "cards"], "board");
-  if (error) return invalid(error);
-  if (value.version !== 1) return invalid("board.version: must be 1");
-  if (!isObject(value.cards)) return invalid("board.cards: must be an object");
-  error = fieldError(value.cards, BOARD_CARD_IDS, "board.cards");
-  if (error) return invalid(error);
+  const errors: string[] = [];
+  const invalid = (): BoardValidationResult => ({ ok: false, error: errors.join("\n") });
+  if (!isObject(value)) return { ok: false, error: "board: must be an object" };
+  errors.push(...fieldErrors(value, ["version", "cards"], "board"));
+  if (Object.hasOwn(value, "version") && value.version !== 1) errors.push("board.version: must be 1");
+  if (!isObject(value.cards)) {
+    if (Object.hasOwn(value, "cards")) errors.push("board.cards: must be an object");
+    return invalid();
+  }
+  const cards = value.cards;
+  errors.push(...fieldErrors(cards, BOARD_CARD_IDS, "board.cards"));
 
   for (const id of BOARD_CARD_IDS) {
     const path = `board.cards.${id}`;
-    const card = value.cards[id];
-    if (!isObject(card)) return invalid(`${path}: must be an object`);
+    if (!Object.hasOwn(cards, id)) continue;
+    const card = cards[id];
+    if (!isObject(card)) {
+      errors.push(`${path}: must be an object`);
+      continue;
+    }
     const column = id[0] as BoardCard["column"];
     const textFields = TEXT_FIELDS[column];
     const fields = ["id", "column", ...textFields, "links", "updatedAt", "contentHash"];
     if (column === "B") fields.push("status");
-    error = fieldError(card, fields, path);
-    if (error) return invalid(error);
-    if (card.id !== id) return invalid(`${path}.id: must be ${id}`);
-    if (card.column !== column) return invalid(`${path}.column: must be ${column}`);
+    errors.push(...fieldErrors(card, fields, path));
+    if (Object.hasOwn(card, "id") && card.id !== id) errors.push(`${path}.id: must be ${id}`);
+    if (Object.hasOwn(card, "column") && card.column !== column) errors.push(`${path}.column: must be ${column}`);
     for (const field of textFields) {
-      if (typeof card[field] !== "string") return invalid(`${path}.${field}: must be a string`);
-    }
-    if (column === "B" && card.status !== null && card.status !== "fact" && card.status !== "assumption") {
-      return invalid(`${path}.status: must be fact, assumption, or null for an empty card`);
-    }
-    if (!Array.isArray(card.links)) return invalid(`${path}.links: must be an array`);
-    for (let i = 0; i < card.links.length; i++) {
-      const link = card.links[i];
-      const linkPath = `${path}.links[${i}]`;
-      if (!isObject(link)) return invalid(`${linkPath}: must be an object`);
-      error = fieldError(link, ["targetId", "description", "targetHash", "outdated"], linkPath);
-      if (error) return invalid(error);
-      if (typeof link.targetId !== "string" || !Object.hasOwn(value.cards, link.targetId)) {
-        return invalid(`${linkPath}.targetId: must reference an existing board card ID`);
-      }
-      if (typeof link.description !== "string" || !link.description.trim()) {
-        return invalid(`${linkPath}.description: must be a non-empty string`);
-      }
-      // A stale target hash is valid: the renderer will flag the relationship.
-      if (typeof link.targetHash !== "string" || !link.targetHash.trim()) {
-        return invalid(`${linkPath}.targetHash: must be a non-empty string`);
-      }
-      if (typeof link.outdated !== "boolean") {
-        return invalid(`${linkPath}.outdated: must be a boolean`);
+      if (Object.hasOwn(card, field) && typeof card[field] !== "string") {
+        errors.push(`${path}.${field}: must be a string`);
       }
     }
-    if (card.updatedAt !== null && (
+    const statusValid = column !== "B" || card.status === null || card.status === "fact" || card.status === "assumption";
+    if (!statusValid && Object.hasOwn(card, "status")) {
+      errors.push(`${path}.status: must be fact, assumption, or null for an empty card`);
+    }
+    if (!Array.isArray(card.links)) {
+      if (Object.hasOwn(card, "links")) errors.push(`${path}.links: must be an array`);
+    } else {
+      const targets = new Set<string>();
+      for (let i = 0; i < card.links.length; i++) {
+        const link = card.links[i];
+        const linkPath = `${path}.links[${i}]`;
+        if (!isObject(link)) {
+          errors.push(`${linkPath}: must be an object`);
+          continue;
+        }
+        errors.push(...fieldErrors(link, ["targetId", "description", "targetHash", "outdated"], linkPath));
+        if (Object.hasOwn(link, "targetId")) {
+          if (typeof link.targetId !== "string"
+            || !BOARD_CARD_IDS.some((targetId) => targetId === link.targetId)
+            || !Object.hasOwn(cards, link.targetId)) {
+            errors.push(`${linkPath}.targetId: must reference an existing board card ID`);
+          } else {
+            if (link.targetId === BOARD_PARENTS[id]) {
+              errors.push(`${linkPath}.targetId: relationship to parent ${link.targetId} is automatic and fixed; it must not be stored as an additional link`);
+            } else {
+              if (hasEmptyText(card, column) === true) errors.push(`${linkPath}: source card ${id} is empty`);
+            }
+            if (targets.has(link.targetId)) errors.push(`${linkPath}.targetId: duplicate relationship to ${link.targetId}`);
+            targets.add(link.targetId);
+          }
+        }
+        if (Object.hasOwn(link, "description") && (typeof link.description !== "string" || !link.description.trim())) {
+          errors.push(`${linkPath}.description: must be a non-empty string`);
+        }
+        // A stale target hash is valid: the renderer will flag the relationship.
+        if (Object.hasOwn(link, "targetHash") && (typeof link.targetHash !== "string" || !link.targetHash.trim())) {
+          errors.push(`${linkPath}.targetHash: must be a non-empty string`);
+        }
+        if (Object.hasOwn(link, "outdated") && typeof link.outdated !== "boolean") {
+          errors.push(`${linkPath}.outdated: must be a boolean`);
+        }
+      }
+    }
+    if (Object.hasOwn(card, "updatedAt") && card.updatedAt !== null && (
       typeof card.updatedAt !== "string" || !Number.isFinite(Date.parse(card.updatedAt))
-    )) {
-      return invalid(`${path}.updatedAt: must be a date-time string or null`);
-    }
-    if (card.contentHash !== null && (
+    )) errors.push(`${path}.updatedAt: must be a date-time string or null`);
+    if (Object.hasOwn(card, "contentHash") && card.contentHash !== null && (
       typeof card.contentHash !== "string" || !card.contentHash.trim()
-    )) {
-      return invalid(`${path}.contentHash: must be a non-empty string or null`);
-    }
+    )) errors.push(`${path}.contentHash: must be a non-empty string or null`);
 
-    const empty = textFields.every((field) => card[field] === "") && card.links.length === 0
+    const empty = textFields.every((field) => card[field] === "")
+      && Array.isArray(card.links) && card.links.length === 0
       && (column !== "B" || card.status === null);
     if (!empty) {
       for (const field of textFields) {
-        if (!(card[field] as string).trim()) {
-          return invalid(`${path}.${field}: must be non-empty on a populated card`);
+        if (typeof card[field] === "string" && !card[field].trim()) {
+          errors.push(`${path}.${field}: must be non-empty on a populated card`);
         }
       }
-      if (column === "B" && card.status === null) {
-        return invalid(`${path}.status: must be fact or assumption on a populated card`);
-      }
+      if (column === "B" && card.status === null) errors.push(`${path}.status: must be fact or assumption on a populated card`);
     }
 
-    const characters = countCardCharacters(card as unknown as BoardCard);
-    if (characters > CARD_CHARACTER_LIMIT) {
-      return invalid(`${path}: payload has ${characters} characters; maximum is ${CARD_CHARACTER_LIMIT}`);
+    // Count only structurally readable payloads; malformed fields have their
+    // own errors and must not make validation throw or hide later cards.
+    if (textFields.every((field) => typeof card[field] === "string") && statusValid
+      && Array.isArray(card.links) && card.links.every((link) => isObject(link) && typeof link.description === "string")) {
+      const characters = countCardCharacters({ ...card, column } as unknown as BoardCard);
+      if (characters > CARD_CHARACTER_LIMIT) {
+        errors.push(`${path}: payload has ${characters} characters; maximum is ${CARD_CHARACTER_LIMIT}`);
+      }
     }
   }
 
-  return { ok: true, board: value as unknown as Board };
+  return errors.length ? invalid() : { ok: true, board: value as unknown as Board };
 }

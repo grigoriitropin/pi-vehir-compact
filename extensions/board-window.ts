@@ -1,11 +1,14 @@
-// Update window: from the board request until the board is stored.
+// Update window: from the board request until the agent explicitly finishes it.
 // While open, every tool except the board tools is blocked.
 // Tools stay registered (keeps the prompt cache), calls are cut at execution.
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { BOARD_CARD_IDS, type Board } from "./board.ts";
 
-// Sessions with an open update window.
-const openWindows = new Set<string>();
+const openWindows = new Map<string, { board: Board; branchEntryId: string | null }>();
+const finishedEntries = new Map<string, string>();
+const PAYLOAD_FIELDS = ["intention", "why", "completionCondition", "finding", "status",
+  "evidence", "action", "result"] as const;
 
 function sessionIdOf(ctx: ExtensionContext): string {
   return ctx.sessionManager.getSessionId();
@@ -13,13 +16,53 @@ function sessionIdOf(ctx: ExtensionContext): string {
 
 // Open the window when the update request is sent.
 // Shared by board update thresholds and both compaction paths.
-export function openBoardWindow(ctx: ExtensionContext): void {
-  openWindows.add(sessionIdOf(ctx));
+export function openBoardWindow(ctx: ExtensionContext, board: Board): void {
+  const sessionId = sessionIdOf(ctx);
+  if (openWindows.has(sessionId)) return;
+  finishedEntries.delete(sessionId);
+  openWindows.set(sessionId, {
+    board: structuredClone(board),
+    branchEntryId: ctx.sessionManager.getBranch().at(-1)?.id ?? null,
+  });
 }
 
-// Close the window when the updated board is stored.
+// Cancel pending state on errors, or consume it after compaction.
 export function closeBoardWindow(ctx: ExtensionContext): void {
-  openWindows.delete(sessionIdOf(ctx));
+  const sessionId = sessionIdOf(ctx);
+  openWindows.delete(sessionId);
+  finishedEntries.delete(sessionId);
+}
+
+export function getFinishedBoardEntryId(ctx: ExtensionContext): string | null {
+  return finishedEntries.get(sessionIdOf(ctx)) ?? null;
+}
+
+// Finishing acknowledges a particular saved snapshot, not merely a tool call.
+export function finishBoardWindow(
+  ctx: ExtensionContext, board: Board, entryId: string | null,
+): { ok: true } | { ok: false; error: string } {
+  const sessionId = sessionIdOf(ctx);
+  const initial = openWindows.get(sessionId);
+  if (!initial) return { ok: false, error: "board_finish: no board update window is open" };
+  if (initial.branchEntryId !== null
+    && !ctx.sessionManager.getBranch().some((entry) => entry.id === initial.branchEntryId)) {
+    return { ok: false, error: "board_finish: update request is no longer on the current branch" };
+  }
+  if (entryId === null) return { ok: false, error: "board_finish: no updated board has been stored" };
+  const changed = BOARD_CARD_IDS.some((id) => {
+    const before = initial.board.cards[id] as unknown as Record<string, unknown>;
+    const after = board.cards[id] as unknown as Record<string, unknown>;
+    return PAYLOAD_FIELDS.some((field) => typeof after[field] === "string"
+      && (after[field] as string).trim() !== ""
+      && (after[field] as string).trim() !== (typeof before[field] === "string"
+        ? (before[field] as string).trim() : ""));
+  });
+  if (!changed) {
+    return { ok: false, error: "board_finish: no payload change since the window opened; change intention, why, completionCondition, finding, status, evidence, action, or result. Clearing fields or changing only sources or links does not count" };
+  }
+  openWindows.delete(sessionId);
+  finishedEntries.set(sessionId, entryId);
+  return { ok: true };
 }
 
 // True while the agent must update the board first.
@@ -30,10 +73,11 @@ export function isBoardWindowOpen(ctx: ExtensionContext): boolean {
 export function registerToolGuard(pi: ExtensionAPI): void {
   pi.on("tool_call", async (event, ctx) => {
     if (!isBoardWindowOpen(ctx)) return;
-    if (event.toolName === "board_read" || event.toolName === "board_update") return;
+    if (event.toolName === "board_read" || event.toolName === "board_update"
+      || event.toolName === "board_finish") return;
     return {
       block: true,
-      reason: "Board is not updated yet: update it first with board_update, then continue.",
+      reason: "Board update is not finished: save payload changes with board_update, then call board_finish before continuing.",
     };
   });
 }

@@ -1,8 +1,10 @@
 // Board data only. Tool operations, validation, storage, and rendering live elsewhere.
 
 export type BoardColumn = "A" | "B" | "C";
-export type CardNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
-export type CardId = `${BoardColumn}${CardNumber}`;
+type CardBranch = "a" | "b" | "c";
+type CardLeaf = "a" | "b";
+type CardSuffix = "" | `.${CardBranch}` | `.${CardBranch}.${CardLeaf}`;
+export type CardId = `${BoardColumn}${CardSuffix}`;
 export type FindingStatus = "fact" | "assumption";
 
 export interface CardLink {
@@ -23,7 +25,7 @@ interface CardMetadata {
 }
 
 export interface IntentionCard extends CardMetadata {
-  id: `A${CardNumber}`;
+  id: `A${CardSuffix}`;
   column: "A";
   intention: string;
   why: string;
@@ -31,7 +33,7 @@ export interface IntentionCard extends CardMetadata {
 }
 
 export interface FindingCard extends CardMetadata {
-  id: `B${CardNumber}`;
+  id: `B${CardSuffix}`;
   column: "B";
   finding: string;
   // An empty slot has no classification; populated cards require a status.
@@ -40,7 +42,7 @@ export interface FindingCard extends CardMetadata {
 }
 
 export interface ActionCard extends CardMetadata {
-  id: `C${CardNumber}`;
+  id: `C${CardSuffix}`;
   column: "C";
   action: string;
   result: string;
@@ -49,8 +51,8 @@ export interface ActionCard extends CardMetadata {
 export type BoardCard = IntentionCard | FindingCard | ActionCard;
 
 export type BoardCards = {
-  [Id in CardId]: Extract<BoardCard, { column: Id extends `A${CardNumber}` ? "A"
-    : Id extends `B${CardNumber}` ? "B" : "C" }> & { id: Id };
+  [Id in CardId]: Extract<BoardCard, { column: Id extends `A${CardSuffix}` ? "A"
+    : Id extends `B${CardSuffix}` ? "B" : "C" }> & { id: Id };
 };
 
 export interface Board {
@@ -59,47 +61,35 @@ export interface Board {
 }
 
 const COLUMNS = ["A", "B", "C"] as const;
-const NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
-const PARENT_NUMBERS = {
-  1: null,
-  2: 1,
-  3: 1,
-  4: 1,
-  5: 2,
-  6: 2,
-  7: 3,
-  8: 3,
-  9: 4,
-  10: 4,
-} as const;
+const SUFFIXES = ["", ".a", ".a.a", ".a.b", ".b", ".b.a", ".b.b", ".c", ".c.a", ".c.b"] as const;
 
 export const BOARD_CARD_IDS: readonly CardId[] = Object.freeze(
-  COLUMNS.flatMap((column) => NUMBERS.map((number): CardId => `${column}${number}`)),
+  COLUMNS.flatMap((column) => SUFFIXES.map((suffix): CardId => `${column}${suffix}`)),
 );
 
-// Structural parents are fixed, separate from the agent-editable relationships.
+// Each address names its fixed ancestry; extra relationships remain editable.
 export const BOARD_PARENTS: Readonly<Record<CardId, CardId | null>> = Object.freeze(
-  Object.fromEntries(COLUMNS.flatMap((column) => NUMBERS.map((number) => {
-    const parent = PARENT_NUMBERS[number];
-    return [`${column}${number}`, parent === null ? null : `${column}${parent}`];
-  }))) as Record<CardId, CardId | null>,
+  Object.fromEntries(BOARD_CARD_IDS.map((id) => {
+    const separator = id.lastIndexOf(".");
+    return [id, separator === -1 ? null : id.slice(0, separator)];
+  })) as Record<CardId, CardId | null>,
 );
 
 export function createEmptyBoard(): Board {
   const cards: BoardCard[] = [];
-  for (const number of NUMBERS) {
+  for (const suffix of SUFFIXES) {
     cards.push({
-      id: `A${number}`, column: "A",
+      id: `A${suffix}`, column: "A",
       intention: "", why: "", completionCondition: "",
       sources: "", links: [], updatedAt: null, contentHash: null,
     });
     cards.push({
-      id: `B${number}`, column: "B",
+      id: `B${suffix}`, column: "B",
       finding: "", status: null, evidence: "",
       sources: "", links: [], updatedAt: null, contentHash: null,
     });
     cards.push({
-      id: `C${number}`, column: "C",
+      id: `C${suffix}`, column: "C",
       action: "", result: "",
       sources: "", links: [], updatedAt: null, contentHash: null,
     });

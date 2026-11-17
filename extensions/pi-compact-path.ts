@@ -1,14 +1,14 @@
 // Pi-triggered compaction: cancel the original operation and request a board update.
-// The fresh board permits a compaction entry at turn_end, without re-compacting.
+// A fresh board acknowledged by board_finish permits compaction at turn_end.
 
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, TurnEndEventResult } from "@earendil-works/pi-coding-agent";
 import { BOARD_TYPE } from "./board-storage.ts";
 import { validateBoard } from "./board-validation.ts";
 import { requestBoardUpdate } from "./board-update-request.ts";
-import { closeBoardWindow } from "./board-window.ts";
+import { closeBoardWindow, getFinishedBoardEntryId } from "./board-window.ts";
 import { compactionSummary } from "./compact.ts";
 
-// Entry preceding the request. A new entry with identical content is fresh too.
+// Entry preceding the request; finish must acknowledge a newer board snapshot.
 const pendingBoardUpdate = new Map<string, string | null>();
 // Requests armed by our cancellation hook, delivered only after pi finishes it.
 const requestsAfterCancellation = new Set<string>();
@@ -66,8 +66,17 @@ export function piCompactTurnEnd(
       return;
     }
 
+    const finishedEntryId = getFinishedBoardEntryId(ctx);
+    if (finishedEntryId === null) return;
+    if (finishedEntryId !== entry.id) {
+      pendingBoardUpdate.delete(sessionId);
+      closeBoardWindow(ctx);
+      notifyError(ctx, "pi compact cancelled: board changed after board_finish");
+      return;
+    }
     const summary = compactionSummary();
     pendingBoardUpdate.delete(sessionId);
+    closeBoardWindow(ctx);
     return {
       entries: [
         ...event.entries,

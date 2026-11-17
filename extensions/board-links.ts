@@ -1,13 +1,13 @@
 // Relationship operations and invalidation on a detached board, without storage.
 
 import { createHash } from "node:crypto";
-import { BOARD_CARD_IDS, type Board, type BoardCard, type CardId, type CardLink } from "./board.ts";
+import { BOARD_CARD_IDS, BOARD_PARENTS, type Board, type BoardCard, type CardId, type CardLink } from "./board.ts";
 import { validateBoard } from "./board-validation.ts";
 
 export type BoardLinkChange =
   | { operation: "add_link"; cardId: CardId; targetId: CardId; description: string }
-  | { operation: "patch_link"; cardId: CardId; linkIndex: number; oldText: string; newText: string }
-  | { operation: "remove_link" | "relink"; cardId: CardId; linkIndex: number };
+  | { operation: "patch_link"; cardId: CardId; targetId: CardId; oldText: string; newText: string }
+  | { operation: "remove_link" | "relink"; cardId: CardId; targetId: CardId };
 
 export type BoardLinkChangeResult =
   | { ok: true; board: Board; changedCardIds: CardId[] }
@@ -38,62 +38,86 @@ export function applyBoardLinkChange(
   change: unknown,
   path: string,
   acknowledged: Set<CardLink>,
+  blockedBy?: string,
 ): { ok: true; cardId: CardId } | { ok: false; error: string } {
-  const invalid = (error: string): { ok: false; error: string } => ({ ok: false, error });
-  if (!isObject(change)) return invalid(`${path}: must be an object`);
+  const errors: string[] = [];
+  const invalid = (): { ok: false; error: string } => ({ ok: false, error: errors.join("\n") });
+  if (!isObject(change)) return { ok: false, error: `${path}: must be an object` };
   let fields: string[];
   switch (change.operation) {
     case "add_link": fields = ["operation", "cardId", "targetId", "description"]; break;
-    case "patch_link": fields = ["operation", "cardId", "linkIndex", "oldText", "newText"]; break;
-    case "remove_link": case "relink": fields = ["operation", "cardId", "linkIndex"]; break;
-    default: return invalid(`${path}.operation: must be add_link, patch_link, remove_link, or relink`);
+    case "patch_link": fields = ["operation", "cardId", "targetId", "oldText", "newText"]; break;
+    case "remove_link": case "relink": fields = ["operation", "cardId", "targetId"]; break;
+    default: return { ok: false, error: `${path}.operation: must be add_link, patch_link, remove_link, or relink` };
   }
   for (const field of fields) {
-    if (!Object.hasOwn(change, field)) return invalid(`${path}.${field}: required field is missing`);
+    if (!Object.hasOwn(change, field)) errors.push(`${path}.${field}: required field is missing`);
   }
   for (const field of Object.keys(change)) {
-    if (!fields.includes(field)) return invalid(`${path}.${field}: unknown field`);
+    if (!fields.includes(field)) errors.push(`${path}.${field}: unknown field`);
   }
-  if (typeof change.cardId !== "string" || !Object.hasOwn(candidate.cards, change.cardId)) {
-    return invalid(`${path}.cardId: must reference an existing board card ID`);
+  const cardValid = typeof change.cardId === "string" && Object.hasOwn(candidate.cards, change.cardId);
+  const targetValid = typeof change.targetId === "string" && Object.hasOwn(candidate.cards, change.targetId);
+  if (Object.hasOwn(change, "cardId") && !cardValid) errors.push(`${path}.cardId: must reference an existing board card ID`);
+  if (Object.hasOwn(change, "targetId") && !targetValid) errors.push(`${path}.targetId: must reference an existing board card ID`);
+  if (change.operation === "add_link" && Object.hasOwn(change, "description")
+    && (typeof change.description !== "string" || !change.description.trim())) {
+    errors.push(`${path}.description: must be a non-empty string`);
   }
+  if (change.operation === "patch_link") {
+    if (Object.hasOwn(change, "oldText") && (typeof change.oldText !== "string" || change.oldText === "")) {
+      errors.push(`${path}.oldText: must be a non-empty string`);
+    }
+    if (Object.hasOwn(change, "newText") && typeof change.newText !== "string") {
+      errors.push(`${path}.newText: must be a string`);
+    }
+  }
+  // Shape errors are all collected before accessing the selected relationship.
+  if (!cardValid || !targetValid) return invalid();
   const id = change.cardId as CardId;
+  const targetId = change.targetId as CardId;
   const links = candidate.cards[id].links;
+  if (targetId === BOARD_PARENTS[id]) {
+    errors.push(`${path}.${id}.targetId: relationship to parent ${targetId} already exists automatically and is fixed; it cannot be added, edited, removed, or relinked`);
+    return invalid();
+  }
+  if (blockedBy !== undefined) {
+    errors.push(`${path}.${id}.targetId: cannot evaluate relationship after rejected ${blockedBy}`);
+    return invalid();
+  }
+  const index = links.findIndex((link) => link.targetId === targetId);
   if (change.operation === "add_link") {
-    if (typeof change.targetId !== "string" || !Object.hasOwn(candidate.cards, change.targetId)) {
-      return invalid(`${path}.${id}.targetId: must reference an existing board card ID`);
-    }
-    if (typeof change.description !== "string" || !change.description.trim()) {
-      return invalid(`${path}.${id}.description: must be a non-empty string`);
-    }
+    if (index !== -1) errors.push(`${path}.${id}.targetId: relationship to ${targetId} already exists`);
+    if (errors.length) return invalid();
     const link: CardLink = {
-      targetId: change.targetId as CardId, description: change.description,
-      targetHash: "", outdated: false,
+      targetId, description: change.description as string, targetHash: "", outdated: false,
     };
     links.push(link);
     acknowledged.add(link);
   } else {
-    if (typeof change.linkIndex !== "number" || !Number.isInteger(change.linkIndex)
-      || change.linkIndex < 0 || change.linkIndex >= links.length) {
-      return invalid(`${path}.${id}.linkIndex: must select an existing relationship`);
+    if (index === -1) {
+      errors.push(`${path}.${id}.targetId: relationship to ${targetId} does not exist`);
+      return invalid();
     }
-    const link = links[change.linkIndex];
-    if (change.operation === "remove_link") {
-      links.splice(change.linkIndex, 1);
-      acknowledged.delete(link);
-    } else if (change.operation === "relink") {
-      acknowledged.add(link);
+    const link = links[index];
+    if (change.operation === "patch_link") {
+      let start = -1;
+      if (typeof change.oldText === "string" && change.oldText !== "") {
+        start = link.description.indexOf(change.oldText);
+        if (start === -1) errors.push(`${path}.${id}.description: oldText does not match`);
+        else if (link.description.indexOf(change.oldText, start + 1) !== -1) {
+          errors.push(`${path}.${id}.description: oldText matches more than once`);
+        }
+      }
+      if (errors.length) return invalid();
+      link.description = link.description.slice(0, start) + (change.newText as string)
+        + link.description.slice(start + (change.oldText as string).length);
     } else {
-      if (typeof change.oldText !== "string" || change.oldText === "" || typeof change.newText !== "string") {
-        return invalid(`${path}.${id}.description: oldText must be non-empty and newText must be a string`);
-      }
-      const start = link.description.indexOf(change.oldText);
-      if (start === -1) return invalid(`${path}.${id}.description: oldText does not match`);
-      if (link.description.indexOf(change.oldText, start + 1) !== -1) {
-        return invalid(`${path}.${id}.description: oldText matches more than once`);
-      }
-      link.description = link.description.slice(0, start) + change.newText
-        + link.description.slice(start + change.oldText.length);
+      if (errors.length) return invalid();
+      if (change.operation === "remove_link") {
+        links.splice(index, 1);
+        acknowledged.delete(link);
+      } else acknowledged.add(link);
     }
   }
   return { ok: true, cardId: id };
