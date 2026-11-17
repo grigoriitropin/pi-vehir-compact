@@ -8,6 +8,7 @@ import { describeUsage } from "./measure.ts";
 import { registerBoardReadTool } from "./board-read-tool.ts";
 import { registerBoardUpdateTool } from "./board-update-tool.ts";
 import { registerBoardFinishTool } from "./board-finish-tool.ts";
+import { registerBoardMigrateCommand } from "./board-migrate-command.ts";
 import { readBoard } from "./board-storage.ts";
 import { requestBoardUpdate } from "./board-update-request.ts";
 import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
@@ -138,6 +139,7 @@ export default function (pi: ExtensionAPI) {
   registerBoardReadTool(pi);
   registerBoardUpdateTool(pi);
   registerBoardFinishTool(pi);
+  registerBoardMigrateCommand(pi);
   registerPiCompactHook(pi);
   registerToolGuard(pi);
   registerTrustSection(pi);
