@@ -2,7 +2,7 @@
 
 import { BOARD_CARD_IDS, BOARD_PARENTS, type Board, type BoardCard } from "./board.ts";
 
-export const CARD_CHARACTER_ALLOWANCE = 1000;
+export const CARD_CHARACTER_ALLOWANCE = 500;
 export const CARD_CHARACTER_LIMIT = 5000;
 
 export type BoardValidationResult =
