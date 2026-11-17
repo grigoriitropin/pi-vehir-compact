@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext, TurnEndEvent, TurnEndEventResult }
 import { NOTE_TYPE } from "./previous-note.ts";
 import { requestNoteUpdate } from "./note-request.ts";
 import { closeNoteWindow } from "./note-window.ts";
-import { wrapNoteForCompaction } from "./compact.ts";
+import { compactionSummary } from "./compact.ts";
 
 // Entry preceding the request. A new entry with identical text is fresh too.
 const pendingNoteUpdate = new Map<string, string | null>();
@@ -65,7 +65,7 @@ export function piCompactTurnEnd(
       return;
     }
 
-    const summary = wrapNoteForCompaction(text.trim());
+    const summary = compactionSummary();
     pendingNoteUpdate.delete(sessionId);
     return {
       entries: [

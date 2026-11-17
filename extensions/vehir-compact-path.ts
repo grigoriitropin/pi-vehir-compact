@@ -2,7 +2,7 @@
 // context at turn_end without aborting the run or calling a summarizer.
 
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, TurnEndEventResult } from "@earendil-works/pi-coding-agent";
-import { wrapNoteForCompaction } from "./compact.ts";
+import { compactionSummary } from "./compact.ts";
 import { requestNoteUpdate } from "./note-request.ts";
 import { closeNoteWindow } from "./note-window.ts";
 import { NOTE_TYPE } from "./previous-note.ts";
@@ -61,7 +61,7 @@ export function vehirCompactTurnEnd(
       return;
     }
 
-    const summary = wrapNoteForCompaction(text.trim());
+    const summary = compactionSummary();
     pending.delete(sessionId);
     return {
       entries: [
