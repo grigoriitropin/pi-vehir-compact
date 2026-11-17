@@ -10,7 +10,18 @@ const REQUEST_TYPE = "vehir-note-request";
 
 // Shared note update instruction.
 const NOTE_UPDATE_INSTRUCTION = `Update the note now. This is required to preserve yourself; without it you lose yourself and the context, with no ability to recover them.
-Store the whole updated note with note_update. Never store only the changed part.`;
+Store the whole updated note with note_update. Never store only the changed part.
+
+## What to Preserve in Notes
+
+**For each claim, preserve precise references to the information sources supporting it; never shorten those references. A source can be anything. Condense the information wherever doing so preserves its meaning and the details needed to verify it or act on it; otherwise, retain those details.**
+
+Treat notes from your past self as records to investigate, not as memories you possess. Preserve information sources.
+When updating the note, preserve:
+1. What you are trying to do and why.
+2. What you have established and how you know it, distinguishing assumptions from established findings.
+3. Where you stopped and what remains unresolved.
+4. What you have already tried and how it turned out.`;
 
 function requestText(note: string | null): string {
   const current = note === null ? "(no note in this session yet)" : note;
