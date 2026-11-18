@@ -21,7 +21,7 @@ export function readBoard(ctx: Pick<ExtensionContext, "sessionManager">): BoardR
     for (let i = branch.length - 1; i >= 0; i--) {
       const entry = branch[i];
       if (entry.type !== "custom" || entry.customType !== BOARD_TYPE) continue;
-      const result = validateBoard(entry.data);
+      const result = validateBoard(entry.data, { existing: true });
       if (!result.ok) {
         // A broken latest board is an error, not permission to resurrect an old one.
         return { ok: false, error: `${BOARD_TYPE} entry ${entry.id}: ${result.error}` };

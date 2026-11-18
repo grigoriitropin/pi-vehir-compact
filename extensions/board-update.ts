@@ -84,7 +84,7 @@ export function applyBoardChanges(
   board: Board, changes: unknown, now: Date = new Date(),
 ): BoardChangeResult {
   const invalid = (error: string): BoardChangeResult => ({ ok: false, error });
-  const initial = validateBoard(board);
+  const initial = validateBoard(board, { existing: true });
   if (!initial.ok) return invalid(`existing ${initial.error}`);
   if (!Array.isArray(changes) || changes.length === 0) {
     return invalid("changes: must be a non-empty array");

@@ -3,7 +3,8 @@
 import { BOARD_CARD_IDS, BOARD_PARENTS, type Board, type BoardCard } from "./board.ts";
 
 export const CARD_CHARACTER_ALLOWANCE = 500;
-export const CARD_CHARACTER_LIMIT = 5000;
+export const CARD_CHARACTER_LIMIT = 1000;
+const PREVIOUS_CARD_CHARACTER_LIMIT = 5000;
 
 export type BoardValidationResult =
   | { ok: true; board: Board }
@@ -56,7 +57,9 @@ export function countCardCharacters(card: BoardCard): number {
   return text.reduce((total, field) => total + Array.from(field).length, 0);
 }
 
-export function validateBoard(value: unknown): BoardValidationResult {
+export function validateBoard(value: unknown, { existing = false } = {}): BoardValidationResult {
+  // Read boards saved under the previous limit so they can be shortened.
+  const characterLimit = existing ? PREVIOUS_CARD_CHARACTER_LIMIT : CARD_CHARACTER_LIMIT;
   const errors: string[] = [];
   const invalid = (): BoardValidationResult => ({ ok: false, error: errors.join("\n") });
   if (!isObject(value)) return { ok: false, error: "board: must be an object" };
@@ -156,8 +159,8 @@ export function validateBoard(value: unknown): BoardValidationResult {
     if (textFields.every((field) => typeof card[field] === "string") && statusValid
       && Array.isArray(card.links) && card.links.every((link) => isObject(link) && typeof link.description === "string")) {
       const characters = countCardCharacters({ ...card, column } as unknown as BoardCard);
-      if (characters > CARD_CHARACTER_LIMIT) {
-        errors.push(`${path}: payload has ${characters} characters; maximum is ${CARD_CHARACTER_LIMIT}`);
+      if (characters > characterLimit) {
+        errors.push(`${path}: payload has ${characters} characters; maximum is ${characterLimit}`);
       }
     }
   }

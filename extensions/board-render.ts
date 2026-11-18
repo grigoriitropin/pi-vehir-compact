@@ -99,7 +99,7 @@ function drawTree(id: CardId, boxes: Map<CardId, CardBox>, prefix = "", last = t
 }
 
 export function renderBoard(value: unknown, cardId?: CardId): BoardRenderResult {
-  const validation = validateBoard(value);
+  const validation = validateBoard(value, { existing: true });
   if (!validation.ok) return { ok: false, error: `Cannot render board: ${validation.error}` };
   const board: Board = validation.board;
   if (cardId !== undefined) {
