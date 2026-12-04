@@ -47,7 +47,8 @@ Additional outgoing links require their source card to be filled; their target c
 Fixed parent links exist independently of card content.
 
 To fill or empty a card, include all necessary field and link changes in the same batch.
-Payload limit: ${CARD_CHARACTER_ALLOWANCE} characters per card across all authored fields.` }),
+Payload limit: ${CARD_CHARACTER_ALLOWANCE} characters per card across all authored fields.
+Card text and link descriptions are single-line mermaid-safe text: no double quotes or control characters.` }),
 }, strict);
 
 type BoardUpdateDetails = {

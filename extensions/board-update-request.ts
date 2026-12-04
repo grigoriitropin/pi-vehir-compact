@@ -9,7 +9,9 @@ import { openBoardWindow, closeBoardWindow, isBoardWindowOpen } from "./board-wi
 const REQUEST_TYPE = "vehir-board-request";
 
 const BOARD_UPDATE_INSTRUCTION = `Update the board now. This is required to preserve yourself; without it you lose yourself and the context, with no ability to recover them.
+The board below is a mermaid flowchart: nodes are cards, node text is the stored card text verbatim (single-line fields, no double quotes), edges are links (solid current, dotted outdated). Copy diff fragments from it verbatim.
 Apply changes with board_update in one atomic batch. Group changes by cardId. Use patches for exact field diffs to edit or clear card text, and optional links to add, edit, remove, or relink relationships by targetId; each card can link to a target only once.
+When a card changes, review the cards it links to and the cards linking to it; update them in the same batch when the change affects them, and review outdated (dotted) links.
 When all changes are saved, call board_finish. Saving does not close the update window. Finishing requires a change to intention, why, completionCondition, finding, status, evidence, action, or result since the window opened; clearing fields or changing only sources or links does not count.
 
 ## What to Preserve on the Board

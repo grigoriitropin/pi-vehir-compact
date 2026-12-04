@@ -13,6 +13,7 @@ import { readBoard } from "./board-storage.ts";
 import { requestBoardUpdate } from "./board-update-request.ts";
 import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
 import { renderBoard } from "./board-render.ts";
+import { renderBoardDiagram, renderBoardDiagramArt } from "./board-diagram.ts";
 import { showBoard } from "./board-view.ts";
 import { shouldTriggerNow } from "./trigger.ts";
 import { describeVehirCompactConfigError, loadVehirCompactConfig } from "./vehir-compact-config.ts";
@@ -128,7 +129,20 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify(rendered.error, "error");
           return;
         }
-        await showBoard(ctx, rendered.text,
+        // Topology diagram on top, the mermaid source the model reads below.
+        const sections: string[] = [];
+        const art = await renderBoardDiagramArt(renderBoardDiagram(current.board));
+        if (art.ok) {
+          if (art.warnings.length > 0) sections.push(`Diagram warnings: ${art.warnings.join("; ")}`, "");
+          sections.push(...art.lines);
+          sections.push("", "Mermaid source (what board_read returns):", "");
+        } else {
+          sections.push(art.reason === "unavailable"
+            ? "Diagram renderer unavailable: run npm install in the plugin directory to render it."
+            : "Diagram could not be rendered.", "");
+        }
+        sections.push(rendered.text);
+        await showBoard(ctx, sections.join("\n"),
           `${describeUsage(ctx)} - board: ${populated}/${counts.length} cards, ${characters} chars, ${overflow} overflow`);
       } catch (error) {
         ctx.ui.notify(`Board viewer failed: ${error instanceof Error ? error.message : String(error)}`, "error");

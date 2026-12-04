@@ -18,8 +18,8 @@ export function registerBoardReadTool(pi: ExtensionAPI): void {
   pi.registerTool<typeof parameters, BoardReadDetails>({
     name: "board_read",
     label: "Read board",
-    description: "Read the current branch's memory board, or one card selected by cardId, with sources, relationships, timestamps, payload counts, and overflow or outdated-link markers. Omit cardId for all 30 cards in three fixed trees. Returns empty cards if no board has been stored on this branch.",
-    promptSnippet: "Read the current memory board with board_read before preparing exact card diffs. Omit cardId for the complete board, or supply cardId to read one card.",
+    description: "Read the current branch's memory board as mermaid flowchart source, or one card selected by cardId. Nodes are cards; node text shows the stored card text verbatim (single-line fields, no double quotes); edges are links (solid current, dotted outdated); empty cards are omitted and listed in a comment. Omit cardId for the complete board. Returns empty cards if no board has been stored on this branch.",
+    promptSnippet: "Read the current memory board with board_read before preparing exact card diffs; it renders as mermaid flowchart source. Omit cardId for the complete board, or supply cardId to read one card.",
     parameters,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       try {

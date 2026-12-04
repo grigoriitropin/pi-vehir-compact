@@ -6,6 +6,13 @@ export const CARD_CHARACTER_ALLOWANCE = 500;
 export const CARD_CHARACTER_LIMIT = 1000;
 const PREVIOUS_CARD_CHARACTER_LIMIT = 5000;
 
+// The mermaid board stores text verbatim inside quoted node labels and edge
+// labels: double quotes would end the label and control characters would
+// break single-line fields. Enforced on writes only, so boards stored before
+// the rule stay readable; the next update must clean them up.
+const FORBIDDEN_TEXT = /["\x00-\x1f\x7f]/;
+const FORBIDDEN_TEXT_HINT = "forbidden characters — board text is single-line mermaid-safe text: no double quotes or control characters";
+
 export type BoardValidationResult =
   | { ok: true; board: Board }
   | { ok: false; error: string };
@@ -90,6 +97,21 @@ export function validateBoard(value: unknown, { existing = false } = {}): BoardV
     for (const field of textFields) {
       if (Object.hasOwn(card, field) && typeof card[field] !== "string") {
         errors.push(`${path}.${field}: must be a string`);
+      }
+    }
+    if (!existing) {
+      for (const field of textFields) {
+        if (typeof card[field] === "string" && FORBIDDEN_TEXT.test(card[field] as string)) {
+          errors.push(`${path}.${field}: ${FORBIDDEN_TEXT_HINT}`);
+        }
+      }
+      if (Array.isArray(card.links)) {
+        for (let i = 0; i < card.links.length; i++) {
+          const link = card.links[i];
+          if (isObject(link) && typeof link.description === "string" && FORBIDDEN_TEXT.test(link.description)) {
+            errors.push(`${path}.links[${i}].description: ${FORBIDDEN_TEXT_HINT}`);
+          }
+        }
       }
     }
     const statusValid = column !== "B" || card.status === null || card.status === "fact" || card.status === "assumption";
