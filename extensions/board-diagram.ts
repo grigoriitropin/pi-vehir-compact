@@ -1,9 +1,12 @@
-// Human-facing topology diagram for the /vehir-compact overlay. A separate
-// mermaid source from the model view: lovely-mermaid (the renderer Pi uses)
-// rejects dots in node IDs, splits statements per line, and wraps node labels
-// to 24 columns x 4 lines, so the diagram carries IDs and payload counts
-// instead of card text. Rendering degrades gracefully when the optional
-// lovely-mermaid dependency is not installed.
+// Human-facing topology diagram for the /vehir-compact overlay. Structure
+// mirrors the model view 1:1: chain per column, no subgraphs — VehirBoard -->
+// colA/colB/colC (column title) --> root card A/B/C --> populated children,
+// with explicit parent edges. A separate mermaid source from the model view:
+// lovely-mermaid (the renderer Pi uses) rejects dots in node IDs, splits
+// statements per line, and wraps node labels to 24 columns x 4 lines, so the
+// diagram carries IDs and payload counts instead of card text. Rendering
+// degrades gracefully when the optional lovely-mermaid dependency is not
+// installed.
 
 import { BOARD_CARD_IDS, BOARD_PARENTS, type Board } from "./board.ts";
 import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
@@ -29,28 +32,31 @@ export function renderBoardDiagram(board: Board): string {
   for (const id of BOARD_CARD_IDS) {
     if (isPopulatedCard(board.cards[id])) shown.add(id);
   }
-  const lines = ["flowchart TB"];
+  const lines = ["flowchart TB", `VehirBoard["Vehir Board"]`];
   for (const column of ["A", "B", "C"] as const) {
-    lines.push(`${column}["${COLUMN_TITLES[column]}"]`);
-  }
-  for (const id of BOARD_CARD_IDS) {
-    if (!shown.has(id) || id === "A" || id === "B" || id === "C") continue;
-    const characters = countCardCharacters(board.cards[id]);
-    const overflow = characters > CARD_CHARACTER_ALLOWANCE ? " !" : "";
-    lines.push(`${diagramId(id)}["${id} ${characters}/${CARD_CHARACTER_ALLOWANCE}${overflow}"]`);
-  }
-  // Parent edges only between shown nodes; empty cards stay out of the map.
-  for (const id of BOARD_CARD_IDS) {
-    const parent = BOARD_PARENTS[id];
-    if (parent === null || !shown.has(id) || !shown.has(parent)) continue;
-    lines.push(`${diagramId(parent)} --> ${diagramId(id)}`);
-  }
-  for (const id of BOARD_CARD_IDS) {
-    if (!shown.has(id)) continue;
-    for (const link of board.cards[id].links) {
-      const label = safeLabel(link.description);
-      const arrow = link.outdated ? `-.->|${label}|` : `-->|${label}|`;
-      lines.push(`${diagramId(id)} ${arrow} ${diagramId(link.targetId)}`);
+    lines.push(`col${column}["${COLUMN_TITLES[column]}"]`);
+    lines.push(`VehirBoard --> col${column}`);
+    lines.push(`col${column} --> ${diagramId(column)}`);
+    // Roots anchor every column and are always drawn; children when populated.
+    const columnIds = [column, ...BOARD_CARD_IDS.filter((id) => id !== column && id.charAt(0) === column && shown.has(id))];
+    for (const id of columnIds) {
+      const characters = countCardCharacters(board.cards[id]);
+      const overflow = characters > CARD_CHARACTER_ALLOWANCE ? " !" : "";
+      lines.push(`${diagramId(id)}["${id} ${characters}/${CARD_CHARACTER_ALLOWANCE}${overflow}"]`);
+    }
+    // Parent edges only between shown nodes; empty cards stay out of the map.
+    for (const id of columnIds) {
+      if (id === column) continue;
+      const parent = BOARD_PARENTS[id];
+      if (parent === null || !shown.has(parent)) continue;
+      lines.push(`${diagramId(parent)} --> ${diagramId(id)}`);
+    }
+    for (const id of columnIds) {
+      for (const link of board.cards[id].links) {
+        const label = safeLabel(link.description);
+        const arrow = link.outdated ? `-.->|${label}|` : `-->|${label}|`;
+        lines.push(`${diagramId(id)} ${arrow} ${diagramId(link.targetId)}`);
+      }
     }
   }
   return lines.join("\n");
