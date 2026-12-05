@@ -11,10 +11,10 @@ import { registerBoardFinishTool } from "./board-finish-tool.ts";
 import { registerBoardMigrateCommand } from "./board-migrate-command.ts";
 import { readBoard } from "./board-storage.ts";
 import { requestBoardUpdate } from "./board-update-request.ts";
-import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
-import { renderBoard } from "./board-render.ts";
+import { CARD_TEXT_ALLOWANCE, LINK_BUDGET } from "./board.ts";
+import { countCardCharacters, countLinkCharacters } from "./board-validation.ts";
 import { renderBoardDiagram, renderBoardDiagramArt } from "./board-diagram.ts";
-import { showBoard } from "./board-view.ts";
+import { renderBoardDetails, showBoard } from "./board-view.ts";
 import { shouldTriggerNow } from "./trigger.ts";
 import { describeVehirCompactConfigError, loadVehirCompactConfig } from "./vehir-compact-config.ts";
 
@@ -120,28 +120,22 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify(current.error, "error");
           return;
         }
-        const counts = Object.values(current.board.cards).map(countCardCharacters);
+        const cards = Object.values(current.board.cards);
+        const counts = cards.map(countCardCharacters);
+        const linkCounts = cards.map(countLinkCharacters);
         const populated = counts.filter((count) => count > 0).length;
-        const overflow = counts.filter((count) => count > CARD_CHARACTER_ALLOWANCE).length;
+        const overflow = counts.filter((count) => count > CARD_TEXT_ALLOWANCE).length
+          + linkCounts.filter((count) => count > LINK_BUDGET).length;
         const characters = counts.reduce((total, count) => total + count, 0);
-        const rendered = renderBoard(current.board);
-        if (!rendered.ok) {
-          ctx.ui.notify(rendered.error, "error");
-          return;
-        }
-        // Topology diagram on top, the mermaid source the model reads below.
-        const sections: string[] = [];
-        const art = await renderBoardDiagramArt(renderBoardDiagram(current.board));
-        if (art.ok) {
-          if (art.warnings.length > 0) sections.push(`Diagram warnings: ${art.warnings.join("; ")}`, "");
-          sections.push(...art.lines);
-          sections.push("", "Mermaid source (what board_read returns):", "");
-        } else {
-          sections.push(art.reason === "unavailable"
-            ? "Diagram renderer unavailable: run npm install in the plugin directory to render it."
-            : "Diagram could not be rendered.", "");
-        }
-        sections.push(rendered.text);
+        const diagram = renderBoardDiagram(current.board);
+        const art = await renderBoardDiagramArt(diagram);
+        const sections = art.ok ? art.lines : [
+          `Board diagram failed: ${art.reason}`,
+          "",
+          diagram,
+        ];
+        if (art.ok && art.warnings.length > 0) sections.push("", "Diagram warnings", ...art.warnings);
+        sections.push("", renderBoardDetails(current.board));
         await showBoard(ctx, sections.join("\n"),
           `${describeUsage(ctx)} - board: ${populated}/${counts.length} cards, ${characters} chars, ${overflow} overflow`);
       } catch (error) {

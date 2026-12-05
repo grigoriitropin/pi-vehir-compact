@@ -1,85 +1,56 @@
-// Human-facing topology diagram for the /vehir-compact overlay. Structure
-// mirrors the model view 1:1: chain per column, no subgraphs — VehirBoard -->
-// colA/colB/colC (column title) --> root card A/B/C --> populated children,
-// with explicit parent edges. A separate mermaid source from the model view:
-// lovely-mermaid (the renderer Pi uses) rejects dots in node IDs, splits
-// statements per line, and wraps node labels to 24 columns x 4 lines, so the
-// diagram carries IDs and payload counts instead of card text. Rendering
-// degrades gracefully when the optional lovely-mermaid dependency is not
-// installed.
+// Terminal diagram for the /vehir-compact overlay.
 
-import { BOARD_CARD_IDS, BOARD_PARENTS, type Board } from "./board.ts";
-import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
-import { isPopulatedCard } from "./board-render.ts";
+import { ANCHORS, BOARD_ROOT, CARD_TEXT_ALLOWANCE, LINK_BUDGET, ancestorsOf, isAnchor, type Board } from "./board.ts";
+import { countCardCharacters, countLinkCharacters } from "./board-validation.ts";
+import { descendantsOf, visibleBoardIds } from "./board-render.ts";
 
-const COLUMN_TITLES = {
-  A: "Goals and intentions",
-  B: "Findings and assumptions",
-  C: "Actions and results",
-} as const;
-
-// lovely-mermaid identifiers allow alphanumerics and underscores only.
-const diagramId = (id: string): string => id.replaceAll(".", "_");
-
-// Terminal-safe label: double quotes would end the mermaid string and control
-// characters paint broken boxes, so both collapse to spaces.
-function safeLabel(text: string): string {
-  return text.replace(/["\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+function diagramId(id: string): string {
+  return isAnchor(id) ? `category_${ANCHORS.indexOf(id)}` : `card_${id}`;
 }
 
 export function renderBoardDiagram(board: Board): string {
-  const shown = new Set<string>(["A", "B", "C"]);
-  for (const id of BOARD_CARD_IDS) {
-    if (isPopulatedCard(board.cards[id])) shown.add(id);
+  const shown = visibleBoardIds(board);
+  for (const card of Object.values(board.cards)) {
+    for (const link of card.links) {
+      shown.add(link.targetId);
+      for (const parent of ancestorsOf(board, link.targetId)) shown.add(parent);
+    }
   }
-  const lines = ["flowchart TB", `VehirBoard["Vehir Board"]`];
-  for (const column of ["A", "B", "C"] as const) {
-    lines.push(`col${column}["${COLUMN_TITLES[column]}"]`);
-    lines.push(`VehirBoard --> col${column}`);
-    lines.push(`col${column} --> ${diagramId(column)}`);
-    // Roots anchor every column and are always drawn; children when populated.
-    const columnIds = [column, ...BOARD_CARD_IDS.filter((id) => id !== column && id.charAt(0) === column && shown.has(id))];
-    for (const id of columnIds) {
-      const characters = countCardCharacters(board.cards[id]);
-      const overflow = characters > CARD_CHARACTER_ALLOWANCE ? " !" : "";
-      lines.push(`${diagramId(id)}["${id} ${characters}/${CARD_CHARACTER_ALLOWANCE}${overflow}"]`);
-    }
-    // Parent edges only between shown nodes; empty cards stay out of the map.
-    for (const id of columnIds) {
-      if (id === column) continue;
-      const parent = BOARD_PARENTS[id];
-      if (parent === null || !shown.has(parent)) continue;
-      lines.push(`${diagramId(parent)} --> ${diagramId(id)}`);
-    }
-    for (const id of columnIds) {
-      for (const link of board.cards[id].links) {
-        const label = safeLabel(link.description);
-        const arrow = link.outdated ? `-.->|${label}|` : `-->|${label}|`;
-        lines.push(`${diagramId(id)} ${arrow} ${diagramId(link.targetId)}`);
+
+  const lines = ["flowchart TB", `${BOARD_ROOT}["Vehir Board"]`];
+  for (const anchor of ANCHORS) {
+    lines.push(`subgraph ${diagramId(anchor)}["${anchor}"]`);
+    const subtree = descendantsOf(board, anchor).filter((id) => shown.has(id));
+    for (const id of subtree) {
+      const card = board.cards[id];
+      const characters = countCardCharacters(card);
+      const linkChars = countLinkCharacters(card);
+      const overflow = characters > CARD_TEXT_ALLOWANCE || linkChars > LINK_BUDGET ? " !" : "";
+      lines.push(`  ${diagramId(id)}["${id} ${characters}/${CARD_TEXT_ALLOWANCE} links ${linkChars}/${LINK_BUDGET}${overflow}"]`);
+      if (card.parent !== null && card.parent !== anchor) {
+        lines.push(`  ${diagramId(card.parent)} --> ${diagramId(id)}`);
       }
     }
+    lines.push("end");
+  }
+
+  for (const anchor of ANCHORS) {
+    lines.push(`${BOARD_ROOT} --> ${diagramId(anchor)}`);
   }
   return lines.join("\n");
 }
 
 export type BoardDiagramResult =
   | { ok: true; lines: string[]; warnings: string[] }
-  | { ok: false; reason: "unavailable" | "failed" };
+  | { ok: false; reason: string };
 
-interface MermaidRenderer {
-  render(source: string): { plain: string[]; warnings: string[] } | null;
-}
-
-let renderer: Promise<MermaidRenderer | null> | undefined;
-
-export function renderBoardDiagramArt(source: string): Promise<BoardDiagramResult> {
-  // The import is optional: without the dependency the overlay shows the
-  // mermaid source alone instead of failing the command.
-  renderer ??= (import("lovely-mermaid") as Promise<MermaidRenderer>).catch(() => null);
-  return renderer.then((module) => {
-    if (module === null) return { ok: false, reason: "unavailable" };
-    const art = module.render(source);
-    if (art === null) return { ok: false, reason: "failed" };
+export async function renderBoardDiagramArt(source: string): Promise<BoardDiagramResult> {
+  try {
+    const { render } = await import("lovely-mermaid");
+    const art = render(source);
+    if (art === null) return { ok: false, reason: "lovely-mermaid returned no diagram" };
     return { ok: true, lines: art.plain, warnings: art.warnings };
-  });
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
 }

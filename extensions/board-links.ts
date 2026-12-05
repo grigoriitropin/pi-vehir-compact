@@ -1,28 +1,23 @@
 // Relationship operations and invalidation on a detached board, without storage.
 
 import { createHash } from "node:crypto";
-import { BOARD_CARD_IDS, BOARD_PARENTS, type Board, type BoardCard, type CardId, type CardLink } from "./board.ts";
+import { type Board, type BoardCard, type CardLink } from "./board.ts";
 import { validateBoard } from "./board-validation.ts";
 
 export type BoardLinkChange =
-  | { operation: "add_link"; cardId: CardId; targetId: CardId; description: string }
-  | { operation: "patch_link"; cardId: CardId; targetId: CardId; oldText: string; newText: string }
-  | { operation: "remove_link" | "relink"; cardId: CardId; targetId: CardId };
+  | { operation: "add_link"; cardId: string; targetId: string; description: string }
+  | { operation: "patch_link"; cardId: string; targetId: string; oldText: string; newText: string }
+  | { operation: "remove_link" | "relink"; cardId: string; targetId: string };
 
 export type BoardLinkChangeResult =
-  | { ok: true; board: Board; changedCardIds: CardId[] }
+  | { ok: true; board: Board; changedCardIds: string[] }
   | { ok: false; error: string };
 
 // Hash authored content, not automatic metadata. Saved target hashes are read
 // below to detect changes; outdated flags propagate them without recursive hashes.
 export function hashCardContent(card: BoardCard): string {
-  let fields: unknown[];
-  switch (card.column) {
-    case "A": fields = [card.intention, card.why, card.completionCondition]; break;
-    case "B": fields = [card.finding, card.status, card.evidence]; break;
-    case "C": fields = [card.action, card.result]; break;
-  }
-  const content = [card.id, card.column, fields, card.sources,
+  const content = [card.id, card.parent, card.intention, card.why, card.completionCondition,
+    card.finding, card.status, card.evidence, card.action, card.result, card.sources,
     card.links.map((link) => [link.targetId, link.description])];
   return createHash("sha256").update(JSON.stringify(content)).digest("hex");
 }
@@ -39,7 +34,7 @@ export function applyBoardLinkChange(
   path: string,
   acknowledged: Set<CardLink>,
   blockedBy?: string,
-): { ok: true; cardId: CardId } | { ok: false; error: string } {
+): { ok: true; cardId: string } | { ok: false; error: string } {
   const errors: string[] = [];
   const invalid = (): { ok: false; error: string } => ({ ok: false, error: errors.join("\n") });
   if (!isObject(change)) return { ok: false, error: `${path}: must be an object` };
@@ -74,10 +69,10 @@ export function applyBoardLinkChange(
   }
   // Shape errors are all collected before accessing the selected relationship.
   if (!cardValid || !targetValid) return invalid();
-  const id = change.cardId as CardId;
-  const targetId = change.targetId as CardId;
+  const id = change.cardId as string;
+  const targetId = change.targetId as string;
   const links = candidate.cards[id].links;
-  if (targetId === BOARD_PARENTS[id]) {
+  if (targetId === candidate.cards[id].parent) {
     errors.push(`${path}.${id}.targetId: relationship to parent ${targetId} already exists automatically and is fixed; it cannot be added, edited, removed, or relinked`);
     return invalid();
   }
@@ -129,16 +124,20 @@ export function finalizeBoardLinks(
   previous: Board,
   candidate: Board,
   acknowledged: Set<CardLink>,
+  renames: ReadonlyMap<string, string>,
 ): BoardLinkChangeResult {
   const invalid = (error: string): BoardLinkChangeResult => ({ ok: false, error });
-  const changed = new Set<CardId>();
-  const contentChanged = new Set<CardId>();
-  for (const id of BOARD_CARD_IDS) {
+  const changed = new Set<string>();
+  const contentChanged = new Set<string>();
+  const previousIds = new Map(Array.from(renames, ([oldId, newId]) => [newId, oldId]));
+  const candidateIds = Object.keys(candidate.cards);
+  for (const id of candidateIds) {
     const hash = hashCardContent(candidate.cards[id]);
-    if (hash !== previous.cards[id].contentHash) contentChanged.add(id);
+    const before = previous.cards[previousIds.get(id) ?? id];
+    if (before && hash !== before.contentHash) contentChanged.add(id);
     candidate.cards[id].contentHash = hash;
   }
-  for (const id of BOARD_CARD_IDS) {
+  for (const id of candidateIds) {
     for (const link of candidate.cards[id].links) {
       if (acknowledged.has(link)) {
         link.targetHash = candidate.cards[link.targetId].contentHash!;
@@ -147,16 +146,16 @@ export function finalizeBoardLinks(
     }
   }
 
-  const queue: CardId[] = [];
+  const queue: string[] = [];
   const visited = new Set<CardLink>();
-  function invalidate(id: CardId, link: CardLink): void {
+  function invalidate(id: string, link: CardLink): void {
     if (visited.has(link) || acknowledged.has(link)) return;
     visited.add(link);
     if (!link.outdated) changed.add(id);
     link.outdated = true;
     queue.push(id);
   }
-  for (const id of BOARD_CARD_IDS) {
+  for (const id of candidateIds) {
     for (const link of candidate.cards[id].links) {
       if (link.targetHash !== candidate.cards[link.targetId].contentHash
         && (!link.outdated || contentChanged.has(link.targetId))) {
@@ -167,7 +166,7 @@ export function finalizeBoardLinks(
   // Only new invalidation events propagate. Already stale links stay stale,
   // but do not undo an explicit acknowledgement again on the next no-op batch.
   for (let i = 0; i < queue.length; i++) {
-    for (const id of BOARD_CARD_IDS) {
+    for (const id of candidateIds) {
       for (const link of candidate.cards[id].links) {
         if (link.targetId === queue[i]) invalidate(id, link);
       }

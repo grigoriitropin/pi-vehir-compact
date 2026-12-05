@@ -3,58 +3,63 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { BOARD_CARD_IDS, type CardId } from "./board.ts";
+import { ANCHORS, CARD_TEXT_ALLOWANCE, LINK_BUDGET, type Board } from "./board.ts";
 import { readBoard, writeBoard } from "./board-storage.ts";
 import { applyBoardChanges } from "./board-update.ts";
-import { CARD_CHARACTER_ALLOWANCE, countCardCharacters } from "./board-validation.ts";
+import { countCardCharacters, countLinkCharacters } from "./board-validation.ts";
+import { recordBoardStructureChanges } from "./board-window.ts";
 
-const cardId = Type.String({ enum: [...BOARD_CARD_IDS] });
+const cardId = Type.String({ description: "Card name: unique, ASCII letters, digits, underscore." });
 const strict = { additionalProperties: false };
 const patch = Type.Object({
-  field: Type.String({ enum: ["intention", "why", "completionCondition", "finding", "status",
+  field: Type.String({ enum: ["id", "intention", "why", "completionCondition", "finding", "status",
     "evidence", "action", "result", "sources"] }),
-  oldText: Type.String({ description: "Exact text occurring once in this field. Empty only when the field is empty; an unselected B status is empty." }),
+  oldText: Type.String({ description: "Exact text occurring once in this field. For id, use the full current name. Empty only when the field is empty; an unselected status is empty." }),
   newText: Type.String({ description: "Replacement text." }),
 }, strict);
 const link = Type.Object({
   operation: Type.String({ enum: ["add_link", "patch_link", "remove_link", "relink"] }),
   targetId: cardId,
-  description: Type.Optional(Type.String({ minLength: 1, description: "Required for add_link." })),
+  description: Type.Optional(Type.String({ minLength: 1, description: "Required for add_link: the reason for this relationship." })),
   oldText: Type.Optional(Type.String({ minLength: 1, description: "Required for patch_link: exact text in the link description." })),
   newText: Type.Optional(Type.String({ description: "Required for patch_link: replacement text." })),
 }, strict);
 const parameters = Type.Object({
   changes: Type.Array(Type.Object({
     cardId,
+    parent: Type.Optional(Type.String({ description: "Anchor or parent card name, required when creating a card." })),
     patches: Type.Optional(Type.Array(patch, { minItems: 1, description: "Field diffs, applied in order before this group's link operations." })),
     links: Type.Optional(Type.Array(link, { minItems: 1, description: "Optional changes to additional relationships, applied in order." })),
   }, strict), { minItems: 1, description: `One atomic batch of card groups, executed in order. Each group contains cardId and patches, links, or both. Only the final board state is validated.
 
-All 30 card slots already exist. A card's category is fixed by its address:
+The board root is VehirBoard. Three fixed anchors hang on it:
 
-A — Goals and intentions
-Required fields: intention, why, completionCondition, sources.
+${ANCHORS.map((anchor) => `- ${anchor}`).join("\n")}
 
-B — Findings and assumptions
-Required fields: finding, status, evidence, sources.
+Each anchor has room for one child. Every other card has exactly one parent and at most four children. At most ten cards per anchor category (the whole subtree under the anchor's child, including that child).
+
+Card fields:
+intention, why, completionCondition, sources.
+finding, status, evidence, sources.
+action, result, sources.
 status must be fact or assumption.
 
-C — Actions and results
-Required fields: action, result, sources.
+Each card may remain empty. Once filled, it must have non-empty values for every field you use.
+Additional outgoing links require their source card to be filled; their target cards may remain empty. Every link needs a non-empty reason (description).
+Fixed parent relationships exist independently of card content: do not add, edit, remove, or relink them.
 
-Each card may remain empty. Once filled, it must have non-empty values for every required field of its category.
-Additional outgoing links require their source card to be filled; their target cards may remain empty.
-Fixed parent links exist independently of card content.
+To create a card, supply its new cardId, parent, and field diffs. The parent stays fixed after creation.
+To empty a card, clear its fields and remove its additional outgoing links in the same batch.
+To rename a card, patch its full id. Include changes to every card that still references it. Use the original names throughout this batch; remaining references follow the rename when the batch is saved.
 
-To fill or empty a card, include all necessary field and link changes in the same batch.
-Payload limit: ${CARD_CHARACTER_ALLOWANCE} characters per card across all authored fields.
+Payload limits: ${CARD_TEXT_ALLOWANCE} characters per card for text fields; ${LINK_BUDGET} characters per card summed across its outgoing link descriptions. These budgets are independent.
 Card text and link descriptions are single-line mermaid-safe text: no double quotes or control characters.` }),
 }, strict);
 
 type BoardUpdateDetails = {
   stored: boolean;
   error?: string;
-  cards?: { id: CardId; characters: number; allowance: number; overflow: boolean }[];
+  cards?: { id: string; characters: number; allowance: number; linkCharacters: number; linkBudget: number; overflow: boolean; linkOverflow: boolean }[];
 };
 
 function failure(ctx: ExtensionContext, message: string, stored: boolean) {
@@ -76,8 +81,8 @@ export function registerBoardUpdateTool(pi: ExtensionAPI): void {
   pi.registerTool<typeof parameters, BoardUpdateDetails>({
     name: "board_update",
     label: "Update board",
-    description: "Update board cards and additional relationships in one atomic batch of exact field diffs, link operations, and relinks. Select relationships by targetId; each card can link to a target only once. Parent relationships are automatic and fixed: do not add, edit, remove, or relink them. Clear fields with exact diffs. Dates and hashes are automatic. A failed batch is not partially applied.",
-    promptSnippet: "Update individual cards with board_update. Group changes by cardId. Use patches for exact field diffs and optional links for relationship operations; submit all required fields together for an empty card. Parent links already exist and cannot be changed. Select additional links by targetId. Relink explicitly to acknowledge changed references. During an update window, call board_finish when all changes are saved.",
+    description: "Update board cards and additional relationships in one atomic batch of exact field diffs, link operations, and relinks. Select relationships by targetId; each card can link to a target only once. Parent relationships are fixed by the parent field: do not add, edit, remove, or relink them. Create cards with cardId, parent, and field diffs. Empty a card by clearing its fields and removing its additional outgoing links. Rename by patching the full id and updating its referencing cards in the same batch. Dates and hashes are automatic. A failed batch is not partially applied.",
+    promptSnippet: "Update individual cards with board_update. Group changes by cardId. Use patches for exact field diffs and optional links for relationship operations; submit all required fields together for an empty card. Parent links are fixed and cannot be changed. Select additional links by targetId. Relink explicitly to acknowledge changed references. During an update window, call board_finish when all changes are saved.",
     parameters,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       let stored = false;
@@ -94,16 +99,23 @@ export function registerBoardUpdateTool(pi: ExtensionAPI): void {
         const result = applyBoardChanges(current.board, params.changes);
         if (!result.ok) return failure(ctx, result.error, stored);
         const cards = result.changedCardIds.map((id) => {
-          const characters = countCardCharacters(result.board.cards[id]);
-          return { id, characters, allowance: CARD_CHARACTER_ALLOWANCE,
-            overflow: characters > CARD_CHARACTER_ALLOWANCE };
+          const card = result.board.cards[id] as Board["cards"][string];
+          const characters = countCardCharacters(card);
+          const linkCharacters = countLinkCharacters(card);
+          return { id, characters, allowance: CARD_TEXT_ALLOWANCE,
+            linkCharacters, linkBudget: LINK_BUDGET,
+            overflow: characters > CARD_TEXT_ALLOWANCE,
+            linkOverflow: linkCharacters > LINK_BUDGET };
         });
         if (signal?.aborted) return failure(ctx, "board_update cancelled before storage", stored);
         const saved = writeBoard(pi, result.board);
         if (!saved.ok) return failure(ctx, saved.error, stored);
         stored = true;
-        const lines = cards.map((card) => `${card.id}: ${card.characters} / ${card.allowance}`
-          + (card.overflow ? " — OVERFLOW: compress this card" : ""));
+        recordBoardStructureChanges(ctx, result.structure);
+        const lines = cards.map((card) => `${card.id}: ${card.characters}/${card.allowance}`
+          + (card.overflow ? " — OVERFLOW: compress this card" : "")
+          + `; links ${card.linkCharacters}/${card.linkBudget}`
+          + (card.linkOverflow ? " — OVERFLOW: compress link descriptions" : ""));
         return {
           content: [{ type: "text" as const, text: `Board stored.\n${lines.join("\n")}` }],
           details: { stored, cards },

@@ -1,14 +1,11 @@
 // Board data only. Tool operations, validation, storage, and rendering live elsewhere.
-
-export type BoardColumn = "A" | "B" | "C";
-type CardBranch = "a" | "b" | "c";
-type CardLeaf = "a" | "b";
-type CardSuffix = "" | `.${CardBranch}` | `.${CardBranch}.${CardLeaf}`;
-export type CardId = `${BoardColumn}${CardSuffix}`;
-export type FindingStatus = "fact" | "assumption";
+// Cards are addressed by unique names, not by fixed routes. Three fixed anchors
+// (goals and intentions, findings and assumptions, actions and results) hang on
+// the root VehirBoard; each anchor has exactly one child. Every other card has
+// exactly one parent and at most four children.
 
 export interface CardLink {
-  targetId: CardId;
+  targetId: string;
   description: string;
   // The target's content hash when this relationship was set or relinked.
   targetHash: string;
@@ -16,7 +13,19 @@ export interface CardLink {
   outdated: boolean;
 }
 
-interface CardMetadata {
+export interface BoardCard {
+  id: string;
+  // The parent card's name. Null only for the three anchors.
+  parent: string | null;
+  intention: string;
+  why: string;
+  completionCondition: string;
+  finding: string;
+  // An empty slot has no classification; populated cards require a status.
+  status: "fact" | "assumption" | null;
+  evidence: string;
+  action: string;
+  result: string;
   sources: string;
   links: CardLink[];
   // Null until the card has been written. The agent never supplies these fields.
@@ -24,78 +33,80 @@ interface CardMetadata {
   contentHash: string | null;
 }
 
-export interface IntentionCard extends CardMetadata {
-  id: `A${CardSuffix}`;
-  column: "A";
-  intention: string;
-  why: string;
-  completionCondition: string;
-}
-
-export interface FindingCard extends CardMetadata {
-  id: `B${CardSuffix}`;
-  column: "B";
-  finding: string;
-  // An empty slot has no classification; populated cards require a status.
-  status: FindingStatus | null;
-  evidence: string;
-}
-
-export interface ActionCard extends CardMetadata {
-  id: `C${CardSuffix}`;
-  column: "C";
-  action: string;
-  result: string;
-}
-
-export type BoardCard = IntentionCard | FindingCard | ActionCard;
-
-export type BoardCards = {
-  [Id in CardId]: Extract<BoardCard, { column: Id extends `A${CardSuffix}` ? "A"
-    : Id extends `B${CardSuffix}` ? "B" : "C" }> & { id: Id };
-};
-
 export interface Board {
-  version: 1;
-  cards: BoardCards;
+  version: 2;
+  // Card name -> card. Names are unique; the board is keyed by name.
+  cards: Record<string, BoardCard>;
 }
 
-const COLUMNS = ["A", "B", "C"] as const;
-const SUFFIXES = ["", ".a", ".a.a", ".a.b", ".b", ".b.a", ".b.b", ".c", ".c.a", ".c.b"] as const;
+// Fixed anchors: the three category roots. They are not cards and have no
+// payload; they exist only to hang category trees on the board root.
+export const ANCHORS = Object.freeze([
+  "goals and intentions",
+  "findings and assumptions",
+  "actions and results",
+] as const);
 
-export const BOARD_CARD_IDS: readonly CardId[] = Object.freeze(
-  COLUMNS.flatMap((column) => SUFFIXES.map((suffix): CardId => `${column}${suffix}`)),
-);
+export type Anchor = typeof ANCHORS[number];
 
-// Each address names its fixed ancestry; extra relationships remain editable.
-export const BOARD_PARENTS: Readonly<Record<CardId, CardId | null>> = Object.freeze(
-  Object.fromEntries(BOARD_CARD_IDS.map((id) => {
-    const separator = id.lastIndexOf(".");
-    return [id, separator === -1 ? null : id.slice(0, separator)];
-  })) as Record<CardId, CardId | null>,
-);
+export function isAnchor(id: string): id is Anchor {
+  return ANCHORS.some((anchor) => anchor === id);
+}
+
+export const BOARD_ROOT = "VehirBoard";
+
+// Payload budgets, counted independently per card.
+export const CARD_TEXT_ALLOWANCE = 500;
+export const CARD_TEXT_LIMIT = 1000;
+export const LINK_BUDGET = 250;
+export const MAX_CHILDREN = 4;
+export const MAX_CARDS_PER_CATEGORY = 10;
+
+// Card names: ASCII letters, digits, underscore. No spaces, dots, or Cyrillic.
+export const NAME_PATTERN = /^[A-Za-z0-9_]+$/;
+
+export function createEmptyCard(id: string, parent: string): BoardCard {
+  return {
+    id, parent,
+    intention: "", why: "", completionCondition: "",
+    finding: "", status: null, evidence: "",
+    action: "", result: "", sources: "",
+    links: [], updatedAt: null, contentHash: null,
+  };
+}
 
 export function createEmptyBoard(): Board {
-  const cards: BoardCard[] = [];
-  for (const suffix of SUFFIXES) {
-    cards.push({
-      id: `A${suffix}`, column: "A",
-      intention: "", why: "", completionCondition: "",
-      sources: "", links: [], updatedAt: null, contentHash: null,
-    });
-    cards.push({
-      id: `B${suffix}`, column: "B",
-      finding: "", status: null, evidence: "",
-      sources: "", links: [], updatedAt: null, contentHash: null,
-    });
-    cards.push({
-      id: `C${suffix}`, column: "C",
-      action: "", result: "",
-      sources: "", links: [], updatedAt: null, contentHash: null,
-    });
-  }
+  const cards = Object.fromEntries(ANCHORS.map((anchor) => [anchor, createEmptyCard(anchor, BOARD_ROOT)]));
+  return { version: 2, cards };
+}
 
-  // All fixed IDs are constructed above, with fields matching their column.
-  const byId = Object.fromEntries(cards.map((card) => [card.id, card])) as BoardCards;
-  return { version: 1, cards: byId };
+// All card names on the board, anchors first.
+export function cardIds(board: Board): string[] {
+  return Object.keys(board.cards);
+}
+
+// Children of a card, in insertion order.
+export function childrenOf(board: Board, id: string): string[] {
+  return Object.values(board.cards).filter((card) => card.parent === id).map((card) => card.id);
+}
+
+// Ancestors of a card, nearest first. Empty for the root.
+export function ancestorsOf(board: Board, id: string): string[] {
+  const result: string[] = [];
+  let current = board.cards[id]?.parent ?? null;
+  while (current !== null && current !== BOARD_ROOT) {
+    result.push(current);
+    current = board.cards[current]?.parent ?? null;
+  }
+  return result;
+}
+
+// Every card name that references the given card (as parent or link target).
+export function referencesTo(board: Board, id: string): string[] {
+  const result: string[] = [];
+  for (const card of Object.values(board.cards)) {
+    if (card.parent === id) result.push(card.id);
+    if (card.links.some((link) => link.targetId === id)) result.push(card.id);
+  }
+  return result;
 }

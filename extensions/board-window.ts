@@ -3,9 +3,11 @@
 // Tools stay registered (keeps the prompt cache), calls are cut at execution.
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { BOARD_CARD_IDS, type Board } from "./board.ts";
+import type { Board } from "./board.ts";
+import { BOARD_TYPE } from "./board-storage.ts";
+import type { BoardStructureChanges } from "./board-update.ts";
 
-const openWindows = new Map<string, { board: Board; branchEntryId: string | null }>();
+const openWindows = new Map<string, { board: Board; branchEntryId: string | null; changesByEntry: Map<string, BoardStructureChanges> }>();
 const finishedEntries = new Map<string, string>();
 const PAYLOAD_FIELDS = ["intention", "why", "completionCondition", "finding", "status",
   "evidence", "action", "result"] as const;
@@ -23,6 +25,7 @@ export function openBoardWindow(ctx: ExtensionContext, board: Board): void {
   openWindows.set(sessionId, {
     board: structuredClone(board),
     branchEntryId: ctx.sessionManager.getBranch().at(-1)?.id ?? null,
+    changesByEntry: new Map(),
   });
 }
 
@@ -37,6 +40,16 @@ export function getFinishedBoardEntryId(ctx: ExtensionContext): string | null {
   return finishedEntries.get(sessionIdOf(ctx)) ?? null;
 }
 
+export function recordBoardStructureChanges(ctx: ExtensionContext, changes: BoardStructureChanges): void {
+  const window = openWindows.get(sessionIdOf(ctx));
+  if (!window || (!changes.createdIds.length && !changes.renames.size)) return;
+  const entry = ctx.sessionManager.getBranch().at(-1);
+  if (!entry || entry.type !== "custom" || entry.customType !== BOARD_TYPE) {
+    throw new Error("Cannot track card names: the saved board entry is missing");
+  }
+  window.changesByEntry.set(entry.id, changes);
+}
+
 // Finishing acknowledges a particular saved snapshot, not merely a tool call.
 export function finishBoardWindow(
   ctx: ExtensionContext, board: Board, entryId: string | null,
@@ -44,18 +57,33 @@ export function finishBoardWindow(
   const sessionId = sessionIdOf(ctx);
   const initial = openWindows.get(sessionId);
   if (!initial) return { ok: false, error: "board_finish: no board update window is open" };
+  const branch = ctx.sessionManager.getBranch();
   if (initial.branchEntryId !== null
-    && !ctx.sessionManager.getBranch().some((entry) => entry.id === initial.branchEntryId)) {
+    && !branch.some((entry) => entry.id === initial.branchEntryId)) {
     return { ok: false, error: "board_finish: update request is no longer on the current branch" };
   }
   if (entryId === null) return { ok: false, error: "board_finish: no updated board has been stored" };
-  const changed = BOARD_CARD_IDS.some((id) => {
-    const before = initial.board.cards[id] as unknown as Record<string, unknown>;
+  const originalIds = new Map(Object.keys(initial.board.cards).map((id) => [id, id]));
+  for (const entry of branch) {
+    const changes = initial.changesByEntry.get(entry.id);
+    if (!changes) continue;
+    for (const id of changes.createdIds) originalIds.delete(id);
+    for (const [id, name] of changes.renames) {
+      const originalId = originalIds.get(id);
+      originalIds.delete(id);
+      if (originalId !== undefined) originalIds.set(name, originalId);
+    }
+  }
+  const changed = Object.keys(board.cards).some((id) => {
+    const originalId = originalIds.get(id);
+    const before = originalId === undefined ? undefined : initial.board.cards[originalId];
     const after = board.cards[id] as unknown as Record<string, unknown>;
-    return PAYLOAD_FIELDS.some((field) => typeof after[field] === "string"
-      && (after[field] as string).trim() !== ""
-      && (after[field] as string).trim() !== (typeof before[field] === "string"
-        ? (before[field] as string).trim() : ""));
+    return PAYLOAD_FIELDS.some((field) => {
+      const current = after[field];
+      const previous = before?.[field];
+      return typeof current === "string" && current.trim() !== ""
+        && current.trim() !== (typeof previous === "string" ? previous.trim() : "");
+    });
   });
   if (!changed) {
     return { ok: false, error: "board_finish: no payload change since the window opened; change intention, why, completionCondition, finding, status, evidence, action, or result. Clearing fields or changing only sources or links does not count" };
